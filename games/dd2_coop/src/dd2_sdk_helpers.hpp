@@ -29,6 +29,7 @@ bool tdbReady();
 
 Type findType(const char* name);
 Method findMethod(const char* type, const char* signature, const char* result);
+Method findStaticMethod(const char* type, const char* signature, const char* result);
 Method findInheritedMethod(const char* type, const char* signature, const char* result);
 Method resolveOnlineErrorInvoke(Object onError);
 Object getManagedSingleton(const char* type);
@@ -56,19 +57,54 @@ bool isEnemyDead(Object enemy);
 std::optional<float> enemyHp(Object enemy);
 std::optional<Vec3> characterPosition(Object character);
 bool setEnemyHp(Object enemy, float hp);
-int32_t characterExp(Object character);
 enum class NativeRewardResult { Applied, Busy, Failed };
 NativeRewardResult addExpAndJobPoint(uint32_t charaId, int32_t xp, int32_t dcp);
 bool addExpNotice(int32_t arisenXp, int32_t pawnXp);
 bool addGetGoldNotice(int32_t gold);
 bool addGetItemNotice(int32_t itemId, int32_t count);
-void refreshCommonItems();
-std::optional<int32_t> commonLootItem(uint32_t roll);
+struct ItemInfo { bool cash{}; };
+std::optional<ItemInfo> verifiedItem(int32_t itemId);
 bool canGrantItem(int32_t itemId, int32_t count, uint32_t charaId);
 // Call only after a loot table has resolved to a verified DD2 item.
 bool grantVerifiedItem(int32_t itemId, int32_t count);
-bool applyMotion(Object character, uint32_t motionId);
-bool sampleMotion(Object character, uint32_t& motionId, uint32_t& bankId);
+struct MotionBanks {
+    uintptr_t character{}, motion{};
+    uint64_t refreshAt{};
+    std::vector<uint32_t> ids;
+};
+MotionSample sampleMotionLayer(Object character, uint32_t index);
+bool applyMotionLayer(Object character, uint32_t index, const MotionSample&, MotionBanks&);
+void resetMotionSpeed(Object character, uint32_t index);
+void applyLocomotion(Object character, const ActorStateSample&);
+Object component(Object character, const char* type);
+bool resetPawnLostTimer(uint32_t id);
+
+struct VisualState {
+    std::array<uint32_t, 40> styles{};
+    uint32_t visor{}, right{}, left{}, charaId{};
+};
+bool swapVisuals(Object character, const CharacterProfileMsg&, std::optional<VisualState>& original,
+                 bool& disabled);
+bool restoreVisuals(Object character, const VisualState& original);
+WorldStateSyncMsg sampleWorld();
+bool applyWorldLook(const WorldStateSyncMsg&);
+bool releaseTimeLook();
+bool releaseWeather();
+bool warpToHost(Vec3 position, Quat rotation);
+using Guid = std::array<uint8_t, 16>;
+std::string localizedMessage(Guid guid);
+bool playDialogue(const DialogueEventMsg&);
+// An observed pawn line uses the tagged voice profile in the high word and the
+// actual Wwise trigger in the low word. Legacy callouts (keys 1..9) never qualify.
+inline constexpr uint32_t kPawnVoiceTag = 0xD2000000u;
+inline bool isPawnTalkLine(const VoiceIntentMsg& intent) noexcept {
+    return intent.fromLiveAiPawn && (static_cast<uint32_t>(intent.lineKey >> 32) & 0xFF000000u) == kPawnVoiceTag &&
+           static_cast<uint32_t>(intent.lineKey) != 0;
+}
+std::optional<uint32_t> capturePawnVoice(Object character);
+Object pawnTalkContainer(uint32_t voiceTypeId);
+bool playPawnVoice(Object character, const VoiceGrantMsg& grant);
+Object playerExpRecipient();
 bool isClimbingCharacter(Object character);
 bool comebackMainPawn();
 struct FollowWake {

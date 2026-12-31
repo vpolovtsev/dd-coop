@@ -15,7 +15,9 @@ using Counter = std::atomic<std::uint64_t>;
 Counter saveObserveCount_{}, riftObserveCount_{}, blockedRiftUploads_{}, aiSuppressedTicks_{}, steamCallbackTicks_{};
 std::atomic<bool> hooksArmed_{}, steamHookArmed_{}, riftUploadsBlocked_{};
 std::atomic<ddcoop::SaveMode> saveMode_{ddcoop::SaveMode::VanillaSinglePlayer};
-std::atomic<Word> suppressed_[3]{};
+std::atomic<Word> suppressedMain_{};
+SRWLOCK poseLock = SRWLOCK_INIT;
+std::array<PuppetPoseOverride, 2> overrides{};
 std::atomic<DWORD> gameThreadId_{};
 std::atomic<bool> ticking_{};
 std::atomic<unsigned> saveWriteInProgress_{};
@@ -125,15 +127,27 @@ void __stdcall payloadDetour(void* data) noexcept {
 
 void __fastcall updateDetour(void* self, void*) noexcept {
     Invocation call;
-    if (routing == Routing::Active && saveMode_ == ddcoop::SaveMode::CoopIndividualSanitized && self) {
-        for (const auto& actor : suppressed_) {
-            if (actor.load() == reinterpret_cast<Word>(self)) {
-                ++aiSuppressedTicks_;
-                return;
-            }
+    const auto actor = reinterpret_cast<Word>(self);
+    const auto active = [] {
+        return routing == Routing::Active && saveMode_ == ddcoop::SaveMode::CoopIndividualSanitized;
+    };
+    if (self && active() && suppressedMain_ == actor) {
+        ++aiSuppressedTicks_;
+        return;
+    }
+    // The native update owns model, skeleton, lighting and lifetime propagation.
+    // Never hold a lock across it. A concurrent unbind must win before we write.
+    update.original<Method>()(self);
+    if (!self || !active() || isSaveWriteInProgress()) return;
+    AcquireSRWLockShared(&poseLock);
+    for (unsigned i = 0; i < overrides.size(); ++i) {
+        const auto& pose = overrides[i];
+        if (pose.active && pose.actor == actor && active()) {
+            writeSupportPose(i, actor, pose.pos, pose.rot);
+            break;
         }
     }
-    update.original<Method>()(self);
+    ReleaseSRWLockShared(&poseLock);
 }
 
 void __fastcall keyboardUpdateDetour(void* self, void*) noexcept {
@@ -306,11 +320,21 @@ bool isCrunchWorkerBusy() noexcept {
 }
 bool isSaveWriteInProgress() noexcept { return saveWriteInProgress_ > 0 || isCrunchWorkerBusy(); }
 void setRiftBlocked(bool blocked) noexcept { riftUploadsBlocked_ = blocked; }
-void setSaveMode(ddcoop::SaveMode mode) noexcept { saveMode_ = mode; }
-void setSuppressedActors(Word main, Word first, Word second) noexcept {
-    suppressed_[0] = main;
-    suppressed_[1] = first;
-    suppressed_[2] = second;
+void setSaveMode(ddcoop::SaveMode mode) noexcept {
+    saveMode_ = mode;
+    if (mode != ddcoop::SaveMode::CoopIndividualSanitized) clearPuppetPoses();
+}
+void setSuppressedMain(Word main) noexcept { suppressedMain_ = main; }
+void setPuppetPose(unsigned index, const PuppetPoseOverride& pose) noexcept {
+    if (index >= overrides.size()) return;
+    AcquireSRWLockExclusive(&poseLock);
+    overrides[index] = pose;
+    ReleaseSRWLockExclusive(&poseLock);
+}
+void clearPuppetPoses() noexcept {
+    AcquireSRWLockExclusive(&poseLock);
+    overrides = {};
+    ReleaseSRWLockExclusive(&poseLock);
 }
 Telemetry telemetry() noexcept {
     return {hooksArmed_, steamHookArmed_, isSaveWriteInProgress(), riftUploadsBlocked_, saveMode_, gameThreadId_,

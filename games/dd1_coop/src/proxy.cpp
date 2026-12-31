@@ -1,4 +1,5 @@
 #include "dd1_adapter.hpp"
+#include "dd1_crash.hpp"
 #include "dd1_hooks.hpp"
 #include "dd1_overlay.hpp"
 #include "dd1_runtime.hpp"
@@ -84,6 +85,7 @@ DWORD runProbe() noexcept {
         const InputLogger inputLogger(log);
         dd1::Dd1CoopAdapter adapter(path.c_str(), log);
         if (!adapter.isBuildVerified()) return 1;
+        dd1::installCrashDiagnostics(logPath.parent_path());
         if (WaitForSingleObject(stopEvent, 0) != WAIT_TIMEOUT) return 0;
         if (!adapter.startProbe()) return 1;
 

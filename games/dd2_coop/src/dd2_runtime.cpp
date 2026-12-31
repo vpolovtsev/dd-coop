@@ -75,6 +75,34 @@ BOOL CALLBACK postCloseOwnWindow(HWND hwnd, LPARAM pid) noexcept {
     return TRUE;
 }
 
+struct MoveWindowTarget {
+    DWORD pid{};
+    int x{}, y{}, w{}, h{};
+    bool moved{};
+};
+
+BOOL CALLBACK moveOwnWindowProc(HWND hwnd, LPARAM param) noexcept {
+    auto* target = reinterpret_cast<MoveWindowTarget*>(param);
+    DWORD owner{};
+    GetWindowThreadProcessId(hwnd, &owner);
+    if (owner == target->pid && IsWindowVisible(hwnd) && !GetWindow(hwnd, GW_OWNER)) {
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        if (SetWindowPos(hwnd, HWND_TOP, target->x, target->y, target->w, target->h,
+                         SWP_NOZORDER | SWP_NOACTIVATE)) {
+            target->moved = true;
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+bool moveOwnWindow(int x, int y, int w, int h) noexcept {
+    if (w < 320 || h < 200 || w > 16384 || h > 16384) return false;
+    MoveWindowTarget target{GetCurrentProcessId(), x, y, w, h, false};
+    EnumWindows(moveOwnWindowProc, reinterpret_cast<LPARAM>(&target));
+    return target.moved;
+}
+
 bool regularFile(const std::filesystem::path& path) {
     const auto attrs = GetFileAttributesW(path.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
@@ -269,6 +297,7 @@ void Dd2CoopRuntime::startRunner(bool host, uint16_t port, PlayerId playerId, bo
     const auto rentals = sdk::readCanonicalPartyIds();
     if (!rentals && world) return recordError("Cannot read canonical DD2 party");
     SessionRunnerConfig config;
+    simTickRateHz_ = config.simTickRateHz;
     config.isHost = host;
     config.build = adapter_.build();
     config.requestedPlayerId = playerId;
@@ -278,8 +307,13 @@ void Dd2CoopRuntime::startRunner(bool host, uint16_t port, PlayerId playerId, bo
     }
     config.pawnName = config_.pawnName.empty() ? std::format("Pawn{}", playerId) : config_.pawnName;
     config.hostSpeaksIn3P = config_.hostSpeaksIn3P;
-    {
-        // Derive a stable distinct voice/pitch per player identity when live pawn voice isn't read yet.
+    const auto nativeVoice = !synthetic && adapter_.atSafePoint() && sdk::isGamePlaying() && !sdk::isSaveDataManagerBusy()
+        ? sdk::capturePawnVoice(sdk::findPawns().main) : std::nullopt;
+    if (nativeVoice) {
+        config.pawnVoiceTypeId = *nativeVoice;
+        config.pawnPitchQ8 = 0;
+    } else {
+        // Keep the stable legacy voice when no live pawn or verified voice metadata is available.
         const std::string voiceKey = config.playerName + "\x1f" + config.pawnName + "\x1f" +
                                      std::to_string(steam && steamTransport_ ? steamTransport_->localPeerId() : static_cast<uint64_t>(port));
         uint32_t h = 2166136261u;
@@ -332,7 +366,9 @@ void Dd2CoopRuntime::startRunner(bool host, uint16_t port, PlayerId playerId, bo
                         "host={} port={} canonicalRentalsCount={}", startedByHarness_ ? "harness_start" : "dd2_start",
                         enabled_, synthetic_, backupCurrent(), host, transport_ ? transport_->boundPort() : 0,
                         baseline_.canonicalRentedPawnIds.size()));
-    if (!runner_->start(GetTickCount64(), backupCurrent() || synthetic_, baseline_) ||
+    adapter_.setHost(host);
+    runnerStartMs_ = GetTickCount64();
+    if (!runner_->start(runnerStartMs_, backupCurrent() || synthetic_, baseline_) ||
         !saveGate_.setRuntime(this)) {
         recordError("Session start failed");
         stop();
@@ -360,7 +396,7 @@ void Dd2CoopRuntime::requestSteam(uint64_t lobbyId, bool harness) {
     steamTransport_ = std::make_unique<platform::SteamMessagesTransport>(*steamLobby_);
     steamState_ = lobbyId ? SteamState::Joining : SteamState::Creating;
     if (!steamTransport_->isValid() ||
-        !(lobbyId ? steamLobby_->joinLobby(lobbyId) : steamLobby_->createLobby(4, "1"))) {
+        !(lobbyId ? steamLobby_->joinLobby(lobbyId) : steamLobby_->createLobby(4, "2"))) {
         failSteam("Steam lobby request failed");
     }
 }
@@ -387,7 +423,7 @@ void Dd2CoopRuntime::pollSteam() {
                 steamState_ != (host ? SteamState::Creating : SteamState::Joining)) {
                 return failSteam("Unexpected Steam lobby admission");
             }
-            if (host && !steamLobby_->setMetadata("dd_coop_ver", "1")) {
+            if (host && !steamLobby_->setMetadata("dd_coop_ver", "2")) {
                 return failSteam("Cannot publish Steam lobby version");
             }
             logLine(std::format("event=dd2_steam_{} lobbyId={} backend={}", host ? "created" : "joined",
@@ -437,6 +473,11 @@ void Dd2CoopRuntime::shutdownSteam() {
 }
 
 void Dd2CoopRuntime::stop(bool terminating) {
+    gameplay_.setSession(false, false, false);
+    if (terminating) gameplay_.uninstall();
+    killAwards_.clear();
+    revisions_ = {};
+    nextWorldMs_ = 0;
     resetCombat();
     if (!terminating && (saving() || sdk::isSaveDataManagerBusy())) {
         stopPending_ = true;
@@ -657,8 +698,11 @@ void Dd2CoopRuntime::updateQuests(uint64_t now, bool host) {
 void Dd2CoopRuntime::updateEnemies(bool host, const ActorStateSample& player, bool findClimbTarget) {
     auto& tracked = host ? hostCombatEnemies_ : guestCombatEnemies_;
     const auto slots = sdk::enemies(true);
-    std::erase_if(tracked, [slots](const auto& entry) {
-        return entry.first > slots.size() || !slots[entry.first - 1];
+    std::erase_if(tracked, [slots, host](const auto& entry) {
+        if (host) return entry.first > slots.size() || !slots[entry.first - 1];
+        return std::ranges::none_of(slots, [&](auto obj) {
+            return reinterpret_cast<uintptr_t>(obj) == entry.second.identity;
+        });
     });
     NetId nearest{};
     Vec3 offset{};
@@ -666,10 +710,15 @@ void Dd2CoopRuntime::updateEnemies(bool host, const ActorStateSample& player, bo
     for (size_t i = 0; i < slots.size(); ++i) {
         const auto enemy = slots[i];
         if (!enemy) continue;
-        const NetId enemyId{0, ActorKind::Enemy, static_cast<uint16_t>(i + 1)};
+        NetId enemyId{0, ActorKind::Enemy, static_cast<uint16_t>(i + 1)};
         const auto charaId = sdk::characterId(enemy);
         if (!charaId || !*charaId) continue;
         const auto identity = reinterpret_cast<uintptr_t>(enemy);
+        if (!host) {
+            const auto binding = adapter_.boundEnemy(enemy, *charaId);
+            if (!binding) continue;
+            enemyId = *binding;
+        }
         auto& prior = tracked[enemyId.index];
         if (prior.identity != identity || prior.charaId != *charaId) {
             adapter_.clearEnemyCredit(enemyId.index);
@@ -682,18 +731,20 @@ void Dd2CoopRuntime::updateEnemies(bool host, const ActorStateSample& player, bo
         if (!hp && !dead) continue;
         const float curHp = hp.value_or(0.0f);
         const bool killed = dead || curHp <= 0.0f;
-        if (prior.lastHp > 0.0f && killed) adapter_.observeEnemyKill(enemyId.index);
+        if (prior.lastHp > 0.0f && killed) {
+            adapter_.observeEnemyKill(enemyId.index, host && !killAwards_.empty());
+        }
         if (host && killed) {
             if (prior.lastHp <= 0.0f) continue;
             prior.deadReported = true;
-            const auto exp = sdk::characterExp(enemy);
-            const auto xp = static_cast<uint32_t>(exp > 0 ? std::clamp(exp, 25, 25000) : 150);
-            const auto dcp = std::max(10u, xp / 4u);
-            const auto gold = std::max(25u, xp / 2u);
-            const EnemyKilledMsg kill{nextCombatEventId_++, enemyId, *charaId, xp, dcp, gold, prior.lastPos};
+            // Consume only native Arisen awards observed in this update. Never invent drops or XP.
+            Dd2GameplayHooks::Experience award{};
+            if (!killAwards_.empty()) {
+                award = killAwards_.front();
+                killAwards_.pop_front();
+            }
+            const EnemyKilledMsg kill{nextCombatEventId_++, enemyId, *charaId, award.xp, award.dcp, 0, prior.lastPos};
             if (runner_->emitEnemyKilled(kill)) adapter_.queueEnemyDeath(kill);
-            runner_->emitInstancedLoot(InstancedLootDropMsg{nextCombatEventId_++, *charaId, *charaId,
-                                                           prior.lastPos, static_cast<uint32_t>(enemyId.index)});
             continue;
         }
         // Guests only need a fresh position for a hit point or a climb search.
@@ -712,6 +763,9 @@ void Dd2CoopRuntime::updateEnemies(bool host, const ActorStateSample& player, bo
             }
         }
         prior.lastHp = curHp;
+        // A guest-side lethal hit has now been measured. Release AI before a stale state
+        // packet can bind a replacement, keeping native credit for the reliable kill.
+        if (!host && killed) adapter_.applyEnemyKilled(enemyId);
         if (!findClimbTarget || killed || !pos) continue;
         const Vec3 local{player.position.x - pos->x, player.position.y - pos->y, player.position.z - pos->z};
         const auto distanceSq = local.x * local.x + local.y * local.y + local.z * local.z;
@@ -768,6 +822,69 @@ void Dd2CoopRuntime::updateCombat(uint64_t now) {
     updateEnemies(status.isHost, player, findTarget);
 }
 
+void Dd2CoopRuntime::updateGameplay(uint64_t now) {
+    const auto status = runner_->status();
+    const bool active = !synthetic_ && status.state == SessionState::Active;
+    const bool playing = active && sdk::isGamePlaying();
+    gameplay_.setSession(active, status.isHost, playing);
+    if (!active || saving()) return;
+    auto events = gameplay_.drain();
+    for (auto& [line, container] : events.dialogue) {
+        // Only an observed trigger from this main pawn's resident talk bank is a Wwise line.
+        // Never send NPC lines from guests or interpret synthetic callout keys as audio events.
+        if (playing && container && line.voiceTriggerId && line.speakerCharaId &&
+            status.localMainPawnMode == MainPawnMode::LiveAI && adapter_.atSafePoint() && !sdk::isSaveDataManagerBusy()) {
+            const auto pawn = sdk::findPawns().main;
+            // A session can start at the title screen, before the pawn profile exists.
+            const auto voice = sdk::characterId(pawn) == line.speakerCharaId ? sdk::capturePawnVoice(pawn) : std::nullopt;
+            if (voice && reinterpret_cast<uintptr_t>(sdk::pawnTalkContainer(*voice)) == container) {
+                adapter_.setLocalSpeaker(status.localPlayerId);
+                const LineKey key = (static_cast<LineKey>(*voice) << 32) | line.voiceTriggerId;
+                if (runner_->submitLocalVoiceIntent(VoiceTriggerClass::IdleBanter, VoicePriority::Ambient, key, {}, true))
+                    continue;
+            }
+        }
+        if (!status.isHost) continue;
+        line.eventId = nextCombatEventId_++;
+        if (!line.kind) line.text = sdk::localizedMessage(line.messageGuid);
+        runner_->emitDialogueEvent(line);
+    }
+    for (const auto& pickup : events.pickups) {
+        const auto info = sdk::verifiedItem(pickup.itemId);
+        if (!info) continue;
+        uint8_t source{};
+        switch (pickup.eventType) {
+        case 1: if (!info->cash) continue; source = 4; break;
+        case 2: source = 1; break;
+        case 4: source = 2; break;
+        case 16: source = 3; break;
+        default: continue;
+        }
+        runner_->submitItemPickupDup(pickup.itemId, pickup.count, info->cash ? uint8_t{4} : source);
+    }
+    if (status.isHost) {
+        for (const auto& reward : events.rewards) {
+            if (reward.kill) killAwards_.push_back(reward);
+            else runner_->submitRewardDup(1, reward.xp, reward.dcp);
+        }
+        updateCombat(now);
+        // DamageInfo marks kill credit but supplies no verified enemy ID here. Late or duplicate
+        // observations cannot safely be paid again as independent RewardDup events.
+        if (!killAwards_.empty()) logLine(std::format("event=dd2_unmatched_kill_awards count={}", killAwards_.size()));
+        killAwards_.clear();
+    }
+    if (!playing || now < nextWorldMs_ || sdk::isSaveDataManagerBusy()) return;
+    nextWorldMs_ = now + 2000;
+    const std::array revisions{adapter_.captureLocalProfile(ActorKind::Arisen).revision,
+                               adapter_.captureLocalProfile(ActorKind::MainPawn).revision};
+    if (revisions != revisions_ && runner_->refreshLocalProfiles()) revisions_ = revisions;
+    if (status.isHost) {
+        auto state = sdk::sampleWorld();
+        state.revision = ++worldRevision_;
+        runner_->emitWorldStateSync(state);
+    }
+}
+
 void Dd2CoopRuntime::pollCommand(bool& refresh, bool harness) {
     if (harness && !enabled_) return;
     const auto path = data_ / (harness ? "dd2_coop_cmd.txt" : "dd2_coop_ui_cmd.txt");
@@ -798,6 +915,14 @@ void Dd2CoopRuntime::pollCommand(bool& refresh, bool harness) {
         logLine("event=harness_dump_requested");
     } else if (harness && command == "quit" && !(input >> extra)) {
         quitPending_ = true;
+    } else if (harness && command == "move_window") {
+        int wx{}, wy{}, ww{}, wh{};
+        if (!(input >> wx >> wy >> ww >> wh) || (input >> extra)) {
+            return recordError("Expected: move_window <x> <y> <w> <h>");
+        }
+        const bool moved = moveOwnWindow(wx, wy, ww, wh);
+        logLine(std::format("event=dd2_move_window ok={} x={} y={} w={} h={}", moved, wx, wy, ww, wh));
+        if (!moved) recordError("Could not move DD2 window");
     } else if (command == "stop_coop" && !(input >> extra)) {
         if (steamState_ == SteamState::Failed) steamState_ = SteamState::Idle;
         stopPending_ = true;
@@ -812,6 +937,12 @@ void Dd2CoopRuntime::pollCommand(bool& refresh, bool harness) {
             logLine(std::format("event=dd2_backup_verified ok=false files=0 backupError=\"{}\"", backupError_));
         }
         recordError("Save or shutdown active");
+    } else if (command == "warp_to_host" && !(input >> extra)) {
+        if (!runner_ || synthetic_ || runner_->status().isHost || runner_->status().state != SessionState::Active ||
+            !sdk::isGamePlaying() || saving() || sdk::isSaveDataManagerBusy() || !adapter_.hasHostPose() ||
+            !sdk::warpToHost(adapter_.lastHostPos(), adapter_.lastHostRot())) {
+            recordError("Teleport unavailable. Wait for an active guest session and a valid host position.");
+        }
     } else if (command == "verify_backup") {
         verifyBackup(input);
     } else if (command == "verify_backup_default" && !(input >> extra)) {
@@ -901,6 +1032,7 @@ void Dd2CoopRuntime::onFrame(bool refresh) {
     if (!initialized_ && sdk::tdbReady()) {
         sdk::verifyTransformMethods();
         saveGate_.install();
+        gameplay_.install();
         config_ = loadConfig(data_ / "dd2_coop_config.json");
         launchConnectLobbyId_ = platform::SteamMessagesLobby::parseConnectLobby(GetCommandLineW());
         initialized_ = true;
@@ -910,6 +1042,19 @@ void Dd2CoopRuntime::onFrame(bool refresh) {
     saveGate_.dispatchPendingCallbacks();
     const auto now = GetTickCount64();
     enabled_ = regularFile(data_ / "dd_coop_test_harness.enabled");
+    if (enabled_ && !windowRectApplied_) {
+        const auto rectPath = data_ / "dd2_coop_window_rect.txt";
+        if (regularFile(rectPath)) {
+            std::ifstream rf(rectPath);
+            int wx{}, wy{}, ww{}, wh{};
+            if (rf >> wx >> wy >> ww >> wh) {
+                if (moveOwnWindow(wx, wy, ww, wh)) {
+                    windowRectApplied_ = true;
+                    logLine(std::format("event=dd2_window_rect_applied x={} y={} w={} h={}", wx, wy, ww, wh));
+                }
+            }
+        }
+    }
     updateAudio();
     if (!enabled_) {
         quitPending_ = quitDeferred_ = false;
@@ -932,7 +1077,8 @@ void Dd2CoopRuntime::onFrame(bool refresh) {
             // observe after dispatch so lethal guest hits are visible in this update.
             const bool host = runner_->status().isHost;
             if (!host) updateCombat(now);
-            runner_->tick(GetTickCount64());
+            const auto tickMs = GetTickCount64();
+            runner_->tick(tickMs);
             if (activeHostPort_ && runner_->reconnectToken()) {
                 savedTokens_[activeHostPort_] = runner_->reconnectToken();
             }
@@ -941,7 +1087,12 @@ void Dd2CoopRuntime::onFrame(bool refresh) {
             }
             if (!runner_->isRunning()) stop();
             else if (!saving()) {
-                if (host) updateCombat(now);
+                if (!host && !synthetic_ && runner_->status().state == SessionState::Active) {
+                    // currentSimTick already includes the host clock correction. Match streamActors' fraction.
+                    const auto fraction = static_cast<double>((tickMs - runnerStartMs_) % 1000 * simTickRateHz_ % 1000) / 1000.0;
+                    adapter_.updateGuestEnemies(static_cast<double>(runner_->currentSimTick()) + fraction);
+                }
+                updateGameplay(now);
                 updateVoice(now);
             }
         }
@@ -984,6 +1135,45 @@ void Dd2CoopRuntime::writeStatus(bool testGates) {
         << ",\"extraPuppetPos\":[" << extra.x << ',' << extra.y << ',' << extra.z << ']'
         << ",\"extraPuppetName\":";
     writeString(out, world.extraPuppetName);
+    const auto& time = adapter_.hostWorldTime();
+    const auto pos = adapter_.lastHostPos();
+    const auto rot = adapter_.lastHostRot();
+    out << ",\"hostWorldTime\":{\"day\":" << time[0] << ",\"hour\":" << time[1] << ",\"minute\":" << time[2]
+        << "},\"hostWeather\":" << adapter_.hostWeather() << ",\"hasHostPose\":" << adapter_.hasHostPose()
+        << ",\"lastHostPos\":[" << pos.x << ',' << pos.y << ',' << pos.z << ']'
+        << ",\"lastHostRot\":[" << rot.x << ',' << rot.y << ',' << rot.z << ',' << rot.w << ']'
+        << ",\"remoteActors\":[";
+    bool first = true;
+    for (const auto& actor : adapter_.remoteActors()) {
+        if (!actor.handle) continue;
+        if (!first) out << ',';
+        first = false;
+        const auto& p = actor.profile;
+        const auto& state = actor.lastState;
+        out << "{\"playerId\":" << static_cast<unsigned>(p.playerId) << ",\"kind\":\""
+            << (p.kind == ActorKind::MainPawn ? "MainPawn" : "Arisen") << "\",\"displayName\":";
+        writeString(out, p.displayName);
+        out << ",\"level\":" << p.level << ",\"vocationId\":" << (state.vocationId ? state.vocationId : p.vocationId)
+            << ",\"hp\":" << state.hp << ",\"maxHp\":" << state.maxHp
+            << ",\"downed\":" << (state.hp <= 0.0f && state.maxHp > 0.0f)
+            << ",\"boundCharaId\":" << actor.pinnedCharaId << ",\"renderPosition\":["
+            << state.position.x << ',' << state.position.y << ',' << state.position.z
+            << "],\"distanceM\":" << actor.distanceM << ",\"offLeash\":" << actor.offLeash << '}';
+    }
+    out << "],\"dialogueLines\":[";
+    first = true;
+    for (const auto& entry : adapter_.dialogueLines()) {
+        if (entry.expires <= now) continue;
+        if (!first) out << ',';
+        first = false;
+        out << "{\"conversationId\":" << entry.line.conversationId << ",\"speakerCharaId\":"
+            << entry.line.speakerCharaId << ",\"speakerName\":";
+        writeString(out, entry.line.speakerName);
+        out << ",\"text\":";
+        writeString(out, entry.line.text);
+        out << ",\"remainingMs\":" << entry.expires - now << '}';
+    }
+    out << ']';
     constexpr const char* steamStates[]{"idle", "creating", "joining", "in_lobby", "failed"};
     // Lua JSON readers may represent numbers as doubles. Preserve all 64 bits for copy and join.
     out << ",\"transportMode\":\"" << (steamTransport_ ? "steam" : transport_ ? "udp" : "none")
@@ -1039,6 +1229,7 @@ void Dd2CoopRuntime::writeStatus(bool testGates) {
     writeString(out, backupError_);
     out << ",\"usesUniversalPosition\":" << sdk::usesUniversalPosition()
         << ",\"installedHooks\":" << installed
+        << ",\"installedGameplayHooks\":" << gameplay_.installedCount()
         << ",\"hookDetails\":[";
     for (size_t i = 0; i < hooks.size(); ++i) {
         const auto& hook = hooks[i];
@@ -1070,6 +1261,17 @@ void Dd2CoopRuntime::writeStatus(bool testGates) {
         << ",\"packetsRetransmitted\":" << s.packetsRetransmitted << ",\"snapshotsSent\":" << s.snapshotsSent
         << ",\"snapshotsReceived\":" << s.snapshotsReceived << ",\"voiceGrantsApplied\":" << s.voiceGrantsApplied
         << ",\"profilesApplied\":" << s.profilesApplied
+        << ",\"profilesReceived\":" << s.profilesReceived
+        << ",\"profilesRejected\":" << s.profilesRejected
+        << ",\"actorSnapshotsSent\":" << s.actorSnapshotsSent
+        << ",\"actorSnapshotsReceived\":" << s.actorSnapshotsReceived
+        << ",\"snapshotsWithoutPuppet\":" << s.snapshotsWithoutPuppet
+        << ",\"snapshotsInvalidSample\":" << s.snapshotsInvalidSample
+        << ",\"itemPickupsApplied\":" << s.itemPickupsApplied
+        << ",\"rewardDupsApplied\":" << s.rewardDupsApplied
+        << ",\"worldStatesApplied\":" << s.worldStatesApplied
+        << ",\"dialogueEventsApplied\":" << s.dialogueEventsApplied
+        << ",\"enemyDeathsApplied\":" << s.enemyDeathsApplied
         << ",\"enemySnapshotsSent\":" << s.enemySnapshotsSent
         << ",\"enemySnapshotsReceived\":" << s.enemySnapshotsReceived
         << ",\"hitsApplied\":" << s.hitsApplied

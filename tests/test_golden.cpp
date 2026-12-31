@@ -31,6 +31,10 @@ struct GoldenSuite {
     EnemyKilledMsg enemyKilled{};
     InstancedLootDropMsg lootDrop{};
     BulkChunkMsg bulkChunk{};
+    WorldStateSyncMsg worldState{};
+    DialogueEventMsg dialogueEvent{};
+    ItemPickupDupMsg itemPickup{};
+    RewardDupMsg rewardDup{};
 };
 
 GoldenSuite makeDeterministicSuite() {
@@ -62,6 +66,7 @@ GoldenSuite makeDeterministicSuite() {
     s.charProf.equipIds = {101u, 202u, 303u, 404u};
     s.charProf.skillIds = {11u, 22u, 33u};
     s.charProf.appearanceBlob = {std::byte{0xAA}, std::byte{0xBB}, std::byte{0xCC}, std::byte{0xDD}, std::byte{0x11}};
+    s.charProf.revision = 3u;
 
     s.voiceProf.ownerPlayerId = 2u;
     s.voiceProf.pawnName = "Aurelia";
@@ -115,6 +120,14 @@ GoldenSuite makeDeterministicSuite() {
     s.bulkChunk.totalCrc32 = 0xCBF43926u;
     s.bulkChunk.data = {std::byte{0x10}, std::byte{0x20}, std::byte{0x30}, std::byte{0x40}, std::byte{0x50}};
 
+    s.worldState = WorldStateSyncMsg{5u, 2, 18, 45, 4u, Vec3{10.0f, 2.0f, -8.0f}, Quat{0.0f, 0.0f, 0.0f, 1.0f}, 200u, 7u};
+    s.dialogueEvent = DialogueEventMsg{
+        0x0000000100000400ULL, 12u, 0u, 9001u, 444u,
+        {0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0, 0x01},
+        77u, "Ulrika", "Stay close, Arisen.", 5500u};
+    s.itemPickup = ItemPickupDupMsg{0x0000000100000401ULL, 2u, 1024, 2, 2u};
+    s.rewardDup = RewardDupMsg{0x0000000100000402ULL, 2u, 1u, 750u, 150u};
+
     return s;
 }
 
@@ -143,11 +156,15 @@ std::vector<std::vector<std::byte>> encodeGoldenRecords(const GoldenSuite& s) {
     pushMsg(s.enemyKilled);
     pushMsg(s.lootDrop);
     pushMsg(s.bulkChunk);
+    pushMsg(s.worldState);
+    pushMsg(s.dialogueEvent);
+    pushMsg(s.itemPickup);
+    pushMsg(s.rewardDup);
     return records;
 }
 
 bool validateDecodedSuite(const std::vector<std::vector<std::byte>>& records, const GoldenSuite& expected) {
-    if (records.size() != 12) return false;
+    if (records.size() != 16) return false;
 
     auto checkHeader = [](const std::vector<std::byte>& bytes, const PacketHeader& exp) -> bool {
         if (bytes.size() != PacketHeader::kEncodedSize) return false;
@@ -192,7 +209,8 @@ bool validateDecodedSuite(const std::vector<std::vector<std::byte>>& records, co
         if (m.playerId != expected.charProf.playerId || m.kind != expected.charProf.kind ||
             m.displayName != expected.charProf.displayName || m.level != expected.charProf.level ||
             m.vocationId != expected.charProf.vocationId || m.equipIds != expected.charProf.equipIds ||
-            m.skillIds != expected.charProf.skillIds || m.appearanceBlob != expected.charProf.appearanceBlob) return false;
+            m.skillIds != expected.charProf.skillIds || m.appearanceBlob != expected.charProf.appearanceBlob ||
+            m.revision != expected.charProf.revision) return false;
     }
     {
         BinaryReader r(records[6]);
@@ -267,6 +285,42 @@ bool validateDecodedSuite(const std::vector<std::vector<std::byte>>& records, co
             m.totalBytes != expected.bulkChunk.totalBytes ||
             m.totalCrc32 != expected.bulkChunk.totalCrc32 ||
             m.data != expected.bulkChunk.data) return false;
+    }
+    {
+        BinaryReader r(records[12]);
+        WorldStateSyncMsg m{};
+        if (!decodeMessage(r, m) || r.remaining() != 0) return false;
+        if (m.revision != expected.worldState.revision || m.day != expected.worldState.day ||
+            m.hour != expected.worldState.hour || m.minute != expected.worldState.minute ||
+            m.weather != expected.worldState.weather || m.areaId != expected.worldState.areaId ||
+            m.flags != expected.worldState.flags) return false;
+    }
+    {
+        BinaryReader r(records[13]);
+        DialogueEventMsg m{};
+        if (!decodeMessage(r, m) || r.remaining() != 0) return false;
+        if (m.eventId != expected.dialogueEvent.eventId || m.conversationId != expected.dialogueEvent.conversationId ||
+            m.kind != expected.dialogueEvent.kind || m.talkEventId != expected.dialogueEvent.talkEventId ||
+            m.speakerCharaId != expected.dialogueEvent.speakerCharaId || m.messageGuid != expected.dialogueEvent.messageGuid ||
+            m.voiceTriggerId != expected.dialogueEvent.voiceTriggerId ||
+            m.speakerName != expected.dialogueEvent.speakerName || m.text != expected.dialogueEvent.text ||
+            m.durationMs != expected.dialogueEvent.durationMs) return false;
+    }
+    {
+        BinaryReader r(records[14]);
+        ItemPickupDupMsg m{};
+        if (!decodeMessage(r, m) || r.remaining() != 0) return false;
+        if (m.eventId != expected.itemPickup.eventId || m.originPlayerId != expected.itemPickup.originPlayerId ||
+            m.itemId != expected.itemPickup.itemId || m.count != expected.itemPickup.count ||
+            m.sourceType != expected.itemPickup.sourceType) return false;
+    }
+    {
+        BinaryReader r(records[15]);
+        RewardDupMsg m{};
+        if (!decodeMessage(r, m) || r.remaining() != 0) return false;
+        if (m.eventId != expected.rewardDup.eventId || m.originPlayerId != expected.rewardDup.originPlayerId ||
+            m.kind != expected.rewardDup.kind || m.amount != expected.rewardDup.amount ||
+            m.secondaryAmount != expected.rewardDup.secondaryAmount) return false;
     }
 
     return true;

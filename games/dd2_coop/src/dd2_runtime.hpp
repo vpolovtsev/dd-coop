@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dd2_adapter.hpp"
+#include "dd2_gameplay_hooks.hpp"
 #include "ddcoop/platform/coop_config.hpp"
 #include "ddcoop/platform/steam_messages.hpp"
 #include "ddcoop/platform/udp_loopback.hpp"
@@ -35,6 +36,12 @@ private:
     void updateVoice(uint64_t now);
     void resetCombat();
     void updateCombat(uint64_t now);
+    void updateGameplay(uint64_t now);
+    Dd2GameplayHooks gameplay_;
+    std::deque<Dd2GameplayHooks::Experience> killAwards_;
+    std::array<uint32_t, 2> revisions_{};
+    uint64_t nextWorldMs_{};
+    uint32_t worldRevision_{};
     void updateEnemies(bool host, const ActorStateSample& player, bool findClimbTarget);
     void updateQuests(uint64_t now, bool host);
     void updateParty();
@@ -61,6 +68,8 @@ private:
     uint64_t launchConnectLobbyId_{}, pendingInviteLobbyId_{}, nextSteamBindMs_{};
     std::unique_ptr<platform::UdpLoopbackTransport> transport_;
     std::unique_ptr<CoopSessionRunner> runner_;
+    uint64_t runnerStartMs_{};
+    uint32_t simTickRateHz_{};
     SessionRunnerStatus lastStatus_;
     std::vector<std::string> errors_;
     std::unordered_map<uint16_t, uint64_t> savedTokens_;
@@ -105,6 +114,7 @@ private:
     unsigned quitIdleFrames_{0};
     uint64_t quitSaveCount_{};
     bool quitDeferred_{};
+    bool windowRectApplied_{};
 };
 
 } // namespace ddcoop::dd2

@@ -184,7 +184,7 @@ TEST_CASE("protocol: all 27 message round-trips and header validation") {
     checkRoundTrip(WelcomeMsg{10ULL, 2u, 33ULL, 44ULL, 5u, 600u}, MessageType::Welcome);
     checkRoundTrip(RejectMsg{7u, "Version mismatch"}, MessageType::Reject);
     {
-        CharacterProfileMsg m{2u, ActorKind::Arisen, "P2", 30u, 5u, {1u, 2u}, {3u, 4u}, {std::byte{9}, std::byte{8}}};
+        CharacterProfileMsg m{2u, ActorKind::Arisen, "P2", 30u, 5u, {1u, 2u}, {3u, 4u}, {std::byte{9}, std::byte{8}}, 42u};
         checkRoundTrip(m, MessageType::CharacterProfile);
     }
     {
@@ -213,14 +213,26 @@ TEST_CASE("protocol: all 27 message round-trips and header validation") {
 
     checkRoundTrip(ActorSnapshotMsg{
         NetId{1u, ActorKind::Arisen, 0u}, 50u, Vec3{1, 2, 3}, Vec3{0, 1, 0},
-        Quat{0, 0, 0, 1}, 2u, 10u, 45u, 100.0f, 120.0f, 80.0f, 100.0f, 3u}, MessageType::ActorSnapshot);
+        Quat{0, 0, 0, 1}, 2u, 10u, 45u, 100.0f, 120.0f, 80.0f, 100.0f, 3u,
+        MotionSample{101u, 202u, 12.5f, 1.0f, 1u},
+        MotionSample{103u, 204u, 3.0f, 1.25f, 5u},
+        4u, 9u, 200u}, MessageType::ActorSnapshot);
     checkRoundTrip(ActionEventMsg{
         NetId{2u, ActorKind::Arisen, 0u}, 55u, 2u, 60u, Vec3{0, 0, 1}}, MessageType::ActionEvent);
     checkRoundTrip(ClimbStateMsg{
         NetId{2u, ActorKind::Arisen, 0u}, NetId{0u, ActorKind::Enemy, 1u}, 14u, Vec3{0.1f, 0.2f, 0.3f}, true}, MessageType::ClimbState);
     checkRoundTrip(EnemySnapshotMsg{
         NetId{0u, ActorKind::Enemy, 1u}, 99u, 51u, Vec3{5, 0, 5}, Vec3{0, 0, 0},
-        Quat{0, 0, 0, 1}, 3u, 20u, 500.0f, 500.0f, 1u}, MessageType::EnemySnapshot);
+        Quat{0, 0, 0, 1}, 3u, 20u, 500.0f, 500.0f, 1u,
+        MotionSample{55u, 66u, 4.2f, 1.0f, 1u}}, MessageType::EnemySnapshot);
+    checkRoundTrip(WorldStateSyncMsg{
+        7u, 12, 14, 30, 3u, Vec3{10.0f, 20.0f, 30.0f}, Quat{0, 0, 0, 1}, 200u, 7u}, MessageType::WorldStateSync);
+    checkRoundTrip(DialogueEventMsg{
+        9100ULL, 55u, 0u, 777u, 888u,
+        {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+        42u, "Captain Brant", "Meet me at the tavern.", 6000u}, MessageType::DialogueEvent);
+    checkRoundTrip(ItemPickupDupMsg{9200ULL, 2u, 1042, 3, 2u}, MessageType::ItemPickupDup);
+    checkRoundTrip(RewardDupMsg{9300ULL, 2u, 1u, 1200u, 300u}, MessageType::RewardDup);
     checkRoundTrip(HitIntentMsg{
         8001ULL, NetId{2u, ActorKind::Arisen, 0u}, NetId{0u, ActorKind::Enemy, 1u}, 12u, 3u, 250.0f, Vec3{5, 1, 5}}, MessageType::HitIntent);
     checkRoundTrip(DamageAppliedMsg{
@@ -257,6 +269,10 @@ TEST_CASE("protocol: 10000 seeded random fuzz mutations never crash or UB") {
     addMsg(CharacterProfileMsg{1u, ActorKind::Arisen, "A", 10u, 1u, {1u}, {2u}, {std::byte{3}}});
     addMsg(ReseatPrepareMsg{});
     addMsg(QuestSyncEventMsg{1ULL, 2u, 0u, 1u, 1u});
+    addMsg(WorldStateSyncMsg{});
+    addMsg(DialogueEventMsg{1ULL, 2u, 0u, 3u, 4u, {}, 5u, "NPC", "Hello", 4000u});
+    addMsg(ItemPickupDupMsg{1ULL, 2u, 10, 1, 1u});
+    addMsg(RewardDupMsg{1ULL, 2u, 0u, 50u, 0u});
     addMsg(VoiceGrantMsg{});
     addMsg(BulkChunkMsg{1u, 4u, 0u, 1u, 3u, 0u, {std::byte{1}, std::byte{2}, std::byte{3}}});
 
@@ -321,6 +337,10 @@ TEST_CASE("protocol: 10000 seeded random fuzz mutations never crash or UB") {
                 case MessageType::EnemyKilled: { EnemyKilledMsg m{}; (void)decodeMessage(r, m); break; }
                 case MessageType::InstancedLootDrop: { InstancedLootDropMsg m{}; (void)decodeMessage(r, m); break; }
                 case MessageType::QuestSyncEvent: { QuestSyncEventMsg m{}; (void)decodeMessage(r, m); break; }
+                case MessageType::WorldStateSync: { WorldStateSyncMsg m{}; (void)decodeMessage(r, m); break; }
+                case MessageType::DialogueEvent: { DialogueEventMsg m{}; (void)decodeMessage(r, m); break; }
+                case MessageType::ItemPickupDup: { ItemPickupDupMsg m{}; (void)decodeMessage(r, m); break; }
+                case MessageType::RewardDup: { RewardDupMsg m{}; (void)decodeMessage(r, m); break; }
                 case MessageType::VoiceIntent: { VoiceIntentMsg m{}; (void)decodeMessage(r, m); break; }
                 case MessageType::VoiceGrant: { VoiceGrantMsg m{}; (void)decodeMessage(r, m); break; }
                 case MessageType::BulkChunk: { BulkChunkMsg m{}; (void)decodeMessage(r, m); break; }
@@ -803,6 +823,16 @@ TEST_CASE("H9: IngressValidator spoof rejection, readF32 NaN/Inf rejection, reco
     CHECK(!iv.validateSender(peer2, false, MessageType::Welcome));
     CHECK(!iv.validateSender(peer2, false, MessageType::ReseatPrepare));
     CHECK(!iv.validateSender(peer2, false, MessageType::VoiceGrant));
+    CHECK(!iv.validateSender(peer2, false, MessageType::WorldStateSync));
+    CHECK(!iv.validateSender(peer2, false, MessageType::DialogueEvent));
+    CHECK(iv.validateSender(peer2, true, MessageType::WorldStateSync));
+    CHECK(iv.validateSender(peer2, true, MessageType::DialogueEvent));
+    CHECK(iv.validateSender(peer2, false, MessageType::ItemPickupDup, 2u));
+    CHECK(!iv.validateSender(peer2, false, MessageType::ItemPickupDup, 3u));
+    CHECK(iv.validateSender(peer2, true, MessageType::ItemPickupDup, 3u));
+    CHECK(iv.validateSender(peer2, false, MessageType::RewardDup, 2u));
+    CHECK(!iv.validateSender(peer2, false, MessageType::RewardDup, 3u));
+    CHECK(iv.validateSender(peer2, true, MessageType::RewardDup, 3u));
     CHECK(!iv.validateSender(peer2, false, MessageType::EnemyKilled));
     CHECK(!iv.validateSender(peer2, true, MessageType::Hello));
     CHECK(!iv.validateSender(peer2, true, MessageType::HitIntent, 2u));

@@ -110,6 +110,7 @@ struct Runtime {
     void finish(const Signal& item);
     void clearLateAdmission(uint64_t handledLobby = 0);
     void leave(bool notify);
+    void refreshMembersCache() const;
     bool allowed(PeerId peer) const;
     void accept(PeerId peer);
     void close(PeerId peer);
@@ -140,8 +141,11 @@ struct Runtime {
     };
     std::unordered_map<PeerId, Link> links;
     std::unordered_set<PeerId> sessions;
+    mutable std::unordered_set<PeerId> cachedMembers_;
+    mutable Lobby::Clock::time_point membersRefreshedAt_{};
+    mutable bool membersCacheDirty_{true};
 
-    Inbox queue;
+    mutable Inbox queue;
     CreateResult created{queue};
     CCallResult<LobbyEnter> entered{queue};
     Callback<LobbyChatUpdate> chat{queue};

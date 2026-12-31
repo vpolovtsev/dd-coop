@@ -24,6 +24,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -91,6 +92,7 @@ public:
 
     ActorStateSample sampleLocal(NetId id) override {
         ++sampleLocalCalls_;
+        if (emitInvalidLocalSample_) return {};
         ActorStateSample s{};
         if (id.kind == ActorKind::Enemy) {
             s.position = Vec3{50.0f, 0.0f, 50.0f};
@@ -164,6 +166,26 @@ public:
         return true;
     }
 
+    bool applyWorldState(const WorldStateSyncMsg& state) override {
+        appliedWorldStates_.push_back(state);
+        return true;
+    }
+
+    bool applyDialogueEvent(const DialogueEventMsg& event) override {
+        appliedDialogues_.push_back(event);
+        return true;
+    }
+
+    bool applyDuplicatedItemPickup(const ItemPickupDupMsg& pickup) override {
+        appliedPickups_.push_back(pickup);
+        return true;
+    }
+
+    bool applyDuplicatedReward(const RewardDupMsg& reward) override {
+        appliedDupRewards_.push_back(reward);
+        return true;
+    }
+
     bool setSaveMode(SaveMode mode) override {
         saveMode_ = mode;
         saveModeHistory_.push_back(mode);
@@ -188,6 +210,7 @@ public:
     uint64_t sampleLocalCalls_{0};
     float localMotionPhase_{0.0f};
     std::optional<Vec3> fixedArisenPos_;
+    bool emitInvalidLocalSample_{false};
     bool mainPawnParked_{false};
     SaveMode saveMode_{SaveMode::VanillaSinglePlayer};
     bool riftUploadsBlocked_{false};
@@ -203,6 +226,10 @@ public:
         ClimbStateMsg msg{};
     };
     std::vector<ClimbRecord> appliedClimbs_;
+    std::vector<WorldStateSyncMsg> appliedWorldStates_;
+    std::vector<DialogueEventMsg> appliedDialogues_;
+    std::vector<ItemPickupDupMsg> appliedPickups_;
+    std::vector<RewardDupMsg> appliedDupRewards_;
     std::vector<SaveMode> saveModeHistory_;
     std::vector<bool> riftBlockedHistory_;
 };
@@ -2694,6 +2721,17 @@ TEST_CASE("Suite 33 - Voice Subtitles, Spatial Audio, Live hostSpeaksIn3P, X_Ext
         CHECK_EQ(loaded->pawnName, expected.pawnName);
         CHECK_EQ(loaded->hostSpeaksIn3P, expected.hostSpeaksIn3P);
         CHECK_EQ(loaded->audioVoiceEnabled, expected.audioVoiceEnabled);
+        CHECK(!loaded->nativeMotionWrites && !loaded->nativeAppearanceWrites &&
+              !loaded->enemySyncEnabled && !loaded->combatSyncEnabled);
+        expected.nativeMotionWrites = true;
+        expected.nativeAppearanceWrites = true;
+        expected.enemySyncEnabled = true;
+        expected.combatSyncEnabled = true;
+        REQUIRE(ddcoop::platform::saveCoopUserConfig(cfgPath, expected));
+        const auto enabled = ddcoop::platform::loadCoopUserConfig(cfgPath);
+        REQUIRE(enabled.has_value());
+        CHECK(enabled->nativeMotionWrites && enabled->nativeAppearanceWrites &&
+              enabled->enemySyncEnabled && enabled->combatSyncEnabled);
 
         CHECK(!ddcoop::platform::loadCoopUserConfig(tmp.root / "missing.json").has_value());
 
@@ -2737,11 +2775,14 @@ TEST_CASE("Suite 34 - Auto-Backup Root Resolution, Verified Snapshot, Pruning & 
         explicit TempDirGuard(std::string_view tag) {
             const auto stamp = static_cast<uint64_t>(
                 std::chrono::steady_clock::now().time_since_epoch().count());
-            root = fs::temp_directory_path() /
-                   (std::string("ddcoop_suite34_") + std::string(tag) + "_" + std::to_string(stamp));
+            const auto name = std::string("ddcoop_suite34_") + std::string(tag) + "_" + std::to_string(stamp);
+            root = fs::temp_directory_path() / name;
+            // Some Windows sandboxes allow writes in TEMP but deny resolving a
+            // missing child. Keep the backup root absent for the creation test.
             std::error_code ec;
-            fs::remove_all(root, ec);
-            fs::create_directories(root, ec);
+            (void)fs::weakly_canonical(root, ec);
+            if (ec == std::errc::permission_denied) root = fs::current_path() / name;
+            if (!fs::create_directory(root)) throw std::runtime_error("Backup fixture directory already exists");
         }
         ~TempDirGuard() {
             std::error_code ec;
@@ -2801,6 +2842,7 @@ TEST_CASE("Suite 34 - Auto-Backup Root Resolution, Verified Snapshot, Pruning & 
         REQUIRE(writeBytes(liveDir / "remotecache.vdf", toBytes("dynamic-steam-cache")));
 
         const auto snap = ddcoop::platform::createVerifiedLiveBackup(backupRoot, liveDir, "dd1", 5);
+        if (!snap.ok) std::cerr << "Auto-backup failed at " << backupRoot << " (" << snap.error << ")\n";
         REQUIRE(snap.ok);
         CHECK_EQ(snap.filesBackedUp, size_t{1});
         CHECK(fs::exists(snap.manifestPath));
@@ -2868,5 +2910,851 @@ TEST_CASE("Suite 34 - Auto-Backup Root Resolution, Verified Snapshot, Pruning & 
             }
         }
         CHECK_EQ(leftoverAuto, size_t{0});
+    }
+}
+
+TEST_CASE("Suite 35 - Milestone F Core Protocol, Motion Interp, World/Dialogue, Pickup/Reward Dup, and modVersion") {
+    // 1. Default modVersion is 2
+    GameBuildId defaultBuild{};
+    CHECK_EQ(defaultBuild.modVersion, 2u);
+
+    // 2. MotionSample interpolation continuity & loop wrap / transition safety
+    {
+        InterpolationBuffer buf(0, 16);
+        ActorSnapshotMsg s1{};
+        s1.netId = {2, ActorKind::Arisen, 0};
+        s1.tick = 10;
+        s1.position = {0, 0, 0};
+        s1.rotation = {0, 0, 0, 1};
+        s1.flags = 1;
+        s1.fullBody = {100u, 10u, 10.0f, 1.0f, 1u};
+        s1.upperBody = {200u, 20u, 5.0f, 1.0f, 5u};
+        s1.vocationId = 3u;
+        s1.areaId = 400u;
+
+        ActorSnapshotMsg s2 = s1;
+        s2.tick = 20;
+        s2.position = {10, 0, 0};
+        s2.fullBody = {100u, 10u, 20.0f, 1.0f, 1u};
+        s2.upperBody = {200u, 20u, 15.0f, 1.0f, 5u};
+        buf.push(s1);
+        buf.push(s2);
+
+        const auto mid = buf.sample(15.0);
+        REQUIRE(mid.valid);
+        CHECK(std::abs(mid.fullBody.frame - 15.0f) < 0.01f);
+        CHECK(std::abs(mid.upperBody.frame - 10.0f) < 0.01f);
+        CHECK_EQ(mid.vocationId, uint16_t{3u});
+        CHECK_EQ(mid.areaId, 400u);
+
+        // Loop wrap (frame goes 20 -> 2): must NOT interpolate backwards to 11!
+        ActorSnapshotMsg s3 = s2;
+        s3.tick = 30;
+        s3.fullBody = {100u, 10u, 2.0f, 1.0f, 1u};
+        buf.push(s3);
+        const auto wrapEarly = buf.sample(22.0);
+        CHECK(wrapEarly.fullBody.frame == 20.0f);
+        const auto wrapLate = buf.sample(28.0);
+        CHECK(wrapLate.fullBody.frame == 2.0f);
+
+        // Motion ID change: snap cleanly to chosen sample without blending frame numbers
+        ActorSnapshotMsg s4 = s3;
+        s4.tick = 40;
+        s4.fullBody = {100u, 99u, 0.5f, 1.5f, 1u};
+        buf.push(s4);
+        const auto sw = buf.sample(36.0);
+        CHECK_EQ(sw.fullBody.motionId, 99u);
+        CHECK(sw.fullBody.frame == 0.5f);
+    }
+
+    // 3. ProgressionTracker pickup/reward dup dedup & caps
+    {
+        ProgressionTracker pt(1234ULL);
+        ItemPickupDupMsg p{10ULL, 2u, 55, 4, 2u};
+        CHECK(pt.reserveItemPickupDup(p));
+        CHECK(!pt.reserveItemPickupDup(p)); // pending dedup
+        CHECK(pt.commitItemPickupDup(2u, 10ULL));
+        CHECK(!pt.reserveItemPickupDup(p)); // seen dedup
+        CHECK(pt.reserveItemPickupDup(ItemPickupDupMsg{10ULL, 3u, 55, 4, 2u})); // different origin OK
+        CHECK(!pt.reserveItemPickupDup(ItemPickupDupMsg{11ULL, 2u, 55, 0, 2u})); // count 0 rejected
+        CHECK(!pt.reserveItemPickupDup(ItemPickupDupMsg{12ULL, 2u, 55, 100, 2u})); // count >99 rejected
+
+        RewardDupMsg g{20ULL, 2u, 0u, 999999u, 99u};
+        const auto rg = pt.reserveRewardDup(g);
+        REQUIRE(rg.has_value());
+        CHECK_EQ(rg->amount, 50000u); // capped
+        CHECK_EQ(rg->secondaryAmount, 0u);
+        CHECK(pt.commitRewardDup(2u, 20ULL));
+        CHECK(!pt.reserveRewardDup(g).has_value());
+    }
+
+    // 4. End-to-end 3P runner: modVersion mismatch reject, WorldState/Dialogue host->guests,
+    //    ItemPickupDup & RewardDup guest->host->peers without origin double-grant, invalid sample skipped
+    {
+        LoopbackPipeNetwork net;
+        LoopbackPipeNetwork::Endpoint epHost(net, 0x101ULL);
+        LoopbackPipeNetwork::Endpoint epP2(net, 0x102ULL);
+        LoopbackPipeNetwork::Endpoint epP3(net, 0x103ULL);
+        LoopbackPipeNetwork::Endpoint epOld(net, 0x104ULL);
+
+        const GameBuildId v2{GameId::DD2, {}, 2u};
+        const GameBuildId v1{GameId::DD2, {}, 1u};
+        MockGameAdapter hostAd(1, v2), p2Ad(2, v2), p3Ad(3, v2), oldAd(4, v1);
+
+        auto mkCfg = [&](bool isHost, PlayerId id, GameBuildId b, uint32_t nonce) {
+            SessionRunnerConfig cfg{};
+            cfg.isHost = isHost;
+            cfg.build = b;
+            cfg.requestedPlayerId = id;
+            cfg.hostPeerId = 0x101ULL;
+            cfg.playerName = "Player" + std::to_string(id);
+            cfg.pawnName = "Pawn" + std::to_string(id);
+            cfg.connectionNonce = nonce;
+            return cfg;
+        };
+
+        CoopSessionRunner host(epHost, hostAd, mkCfg(true, 1, v2, 11));
+        CoopSessionRunner p2(epP2, p2Ad, mkCfg(false, 2, v2, 22));
+        CoopSessionRunner p3(epP3, p3Ad, mkCfg(false, 3, v2, 33));
+        CoopSessionRunner oldClient(epOld, oldAd, mkCfg(false, 4, v1, 44));
+
+        CanonicalPartySnapshot base{};
+        REQUIRE(host.start(net.nowMs, true, base));
+        REQUIRE(p2.start(net.nowMs, true, base));
+        REQUIRE(p3.start(net.nowMs, true, base));
+        REQUIRE(oldClient.start(net.nowMs, true, base));
+
+        auto pump = [&](int steps) {
+            for (int i = 0; i < steps; ++i) {
+                net.nowMs += 50;
+                host.tick(net.nowMs);
+                p2.tick(net.nowMs);
+                p3.tick(net.nowMs);
+                oldClient.tick(net.nowMs);
+            }
+        };
+        pump(40);
+
+        // Old modVersion=1 client must be rejected cleanly with "Game build mismatch"
+        CHECK(!oldClient.isRunning());
+        const auto oldErrs = oldClient.status().errors;
+        CHECK(std::ranges::any_of(oldErrs, [](const std::string& e) {
+            return e.find("Game build mismatch") != std::string::npos;
+        }));
+        CHECK_EQ(host.status().activeHumanCount, uint8_t{3});
+
+        // Host emits WorldStateSync + DialogueEvent -> both guests apply
+        WorldStateSyncMsg ws{1u, 5, 13, 20, 2u, Vec3{1, 2, 3}, Quat{0, 0, 0, 1}, 100u, 7u};
+        CHECK(host.emitWorldStateSync(ws));
+        CHECK(!p2.emitWorldStateSync(ws)); // Guest rejected locally
+        DialogueEventMsg dlg{101ULL, 9u, 0u, 55u, 66u, {1, 2, 3}, 12u, "Brant", "Speak quietly.", 4000u};
+        CHECK(host.emitDialogueEvent(dlg));
+        CHECK(!p2.emitDialogueEvent(dlg)); // Guest rejected locally
+
+        // P2 submits pickup + reward dup -> Host & P3 receive, P2 NEVER double-grants!
+        CHECK(p2.submitItemPickupDup(777, 2, 1u));
+        CHECK(p2.submitRewardDup(0u, 450u, 0u));
+
+        // Invalid local sample on P3 must not be transmitted
+        p3Ad.emitInvalidLocalSample_ = true;
+        const auto p3BeforeSent = p3.status().actorSnapshotsSent;
+        pump(20);
+        CHECK_EQ(p3.status().actorSnapshotsSent, p3BeforeSent);
+        CHECK(p3.status().snapshotsInvalidSample > 0);
+
+        CHECK_EQ(p2Ad.appliedWorldStates_.size(), size_t{1});
+        CHECK_EQ(p3Ad.appliedWorldStates_.size(), size_t{1});
+        CHECK_EQ(p2Ad.appliedDialogues_.size(), size_t{1});
+        CHECK_EQ(p3Ad.appliedDialogues_.size(), size_t{1});
+        CHECK_EQ(hostAd.appliedPickups_.size(), size_t{1});
+        CHECK_EQ(p3Ad.appliedPickups_.size(), size_t{1});
+        CHECK_EQ(p2Ad.appliedPickups_.size(), size_t{0}); // Origin never double-granted!
+        CHECK_EQ(hostAd.appliedDupRewards_.size(), size_t{1});
+        CHECK_EQ(p3Ad.appliedDupRewards_.size(), size_t{1});
+        CHECK_EQ(p2Ad.appliedDupRewards_.size(), size_t{0}); // Origin never double-granted!
+        CHECK_EQ(hostAd.appliedDupRewards_[0].amount, 450u);
+
+        // Voluntary leave -> rejoin must still deliver new pickup/reward dups (Opus audit #3)
+        p2.stop(net.nowMs);
+        pump(20);
+        CHECK(p2.start(net.nowMs, true, base));
+        pump(40);
+        CHECK(p2.submitItemPickupDup(778, 1, 1u));
+        CHECK(p2.submitRewardDup(0u, 125u, 0u));
+        pump(20);
+        CHECK_EQ(hostAd.appliedPickups_.size(), size_t{2});
+        CHECK_EQ(p3Ad.appliedPickups_.size(), size_t{2});
+        CHECK_EQ(hostAd.appliedDupRewards_.size(), size_t{2});
+        CHECK_EQ(p3Ad.appliedDupRewards_.size(), size_t{2});
+
+        // Clearer direct ProgressionTracker check for clearPlayerDupHistory
+        ProgressionTracker tracker(42);
+        ItemPickupDupMsg dup{1ULL, 2u, 55, 1, 1u};
+        CHECK(tracker.reserveItemPickupDup(dup));
+        CHECK(tracker.commitItemPickupDup(2u, 1ULL));
+        CHECK(!tracker.reserveItemPickupDup(dup));
+        tracker.clearPlayerDupHistory(2u);
+        CHECK(tracker.reserveItemPickupDup(dup));
+
+        host.stop(net.nowMs);
+        p2.stop(net.nowMs);
+        p3.stop(net.nowMs);
+    }
+}
+
+TEST_CASE("Suite 36 - Core P0 Netcode Fixes: Enemy Death, Host Delta Damage, Enemy Interp, Clock Drift EMA, Chest Dedup") {
+    // 1. Reliable Enemy Death Propagation (applyEnemyKilled + retry idempotency + non-blocking failure)
+    {
+        class DeathTrackAdapter final : public IGameAdapter {
+        public:
+            explicit DeathTrackAdapter(GameBuildId b = {GameId::DD2, {}, 2u}) : build_(b) {}
+            GameBuildId build() const override { return build_; }
+            bool isBuildVerified() const override { return true; }
+            bool atSafePoint() const override { return safePoint_; }
+            ActorHandle spawnPuppet(const CharacterProfileMsg&, LocalEngineSlot) override { return nextHandle_++; }
+            void despawnPuppet(ActorHandle) override {}
+            void applyState(ActorHandle, const ActorStateSample&) override {}
+            ActorStateSample sampleLocal(NetId) override {
+                ActorStateSample s{};
+                s.hp = 100.0f;
+                s.maxHp = 100.0f;
+                s.flags = 1u;
+                return s;
+            }
+            bool parkMainPawn(bool) override { return true; }
+            bool playVoice(ActorHandle, const VoiceGrantMsg&) override { return true; }
+            bool applyLocalRewards(const LocalRewardGrant& reward) override {
+                if (refuseRewards_) return false;
+                appliedRewards_.push_back(reward);
+                return true;
+            }
+            bool spawnInstancedLoot(const InstancedLootRoll&) override { return true; }
+            bool applyQuestAdvance(const QuestSyncEventMsg&) override { return true; }
+            bool setSaveMode(SaveMode) override { return true; }
+            bool setRiftUploadsBlocked(bool) override { return true; }
+            bool applyEnemyKilled(NetId enemyNetId) override {
+                killCalls_.push_back(enemyNetId);
+                if (failEnemyKilled_) return false;
+                return true;
+            }
+
+            GameBuildId build_;
+            ActorHandle nextHandle_{10};
+            bool safePoint_{true};
+            bool refuseRewards_{false};
+            bool failEnemyKilled_{false};
+            std::vector<NetId> killCalls_;
+            std::vector<LocalRewardGrant> appliedRewards_;
+        };
+
+        LoopbackPipeNetwork net;
+        LoopbackPipeNetwork::Endpoint epHost(net, 0x3601ULL);
+        LoopbackPipeNetwork::Endpoint epGuest(net, 0x3602ULL);
+        const GameBuildId build{GameId::DD2, {}, 2u};
+        DeathTrackAdapter hostAd(build), guestAd(build);
+
+        SessionRunnerConfig hCfg{};
+        hCfg.isHost = true;
+        hCfg.build = build;
+        hCfg.playerName = "Host";
+        hCfg.pawnName = "HostPawn";
+        hCfg.connectionNonce = 101;
+        SessionRunnerConfig gCfg = hCfg;
+        gCfg.isHost = false;
+        gCfg.hostPeerId = 0x3601ULL;
+        gCfg.requestedPlayerId = 2;
+        gCfg.playerName = "Guest";
+        gCfg.pawnName = "GuestPawn";
+        gCfg.connectionNonce = 202;
+
+        CoopSessionRunner host(epHost, hostAd, hCfg);
+        CoopSessionRunner guest(epGuest, guestAd, gCfg);
+        CanonicalPartySnapshot base{};
+        REQUIRE(host.start(net.nowMs, true, base));
+        REQUIRE(guest.start(net.nowMs, true, base));
+        REQUIRE(pumpUntil(net, 20, 4000, {&host, &guest}, [&] {
+            return host.status().activeHumanCount == 2 && guest.status().activeHumanCount == 2 &&
+                   host.status().state == SessionState::Active && guest.status().state == SessionState::Active;
+        }));
+
+        // 1a. Reliable enemy death + reward applied once on both host and guest
+        const NetId enemy1{0u, ActorKind::Enemy, 11u};
+        const EnemyKilledMsg k1{1001ULL, enemy1, 50u, 300u, 80u, 150u, Vec3{1, 2, 3}};
+        REQUIRE(host.emitEnemyKilled(k1));
+        CHECK(!host.emitEnemyKilled(k1)); // Idempotent on duplicate emit
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &guest}, [&] {
+            return guest.status().rewardsApplied == 1u;
+        }));
+        CHECK_EQ(hostAd.killCalls_.size(), size_t{1});
+        CHECK(hostAd.killCalls_[0] == enemy1);
+        CHECK_EQ(host.status().enemyDeathsApplied, uint64_t{1});
+        CHECK_EQ(guestAd.killCalls_.size(), size_t{1});
+        CHECK(guestAd.killCalls_[0] == enemy1);
+        CHECK_EQ(guest.status().enemyDeathsApplied, uint64_t{1});
+        CHECK_EQ(guestAd.appliedRewards_.size(), size_t{1});
+
+        // 1b. Deferred reward retry must NOT call applyEnemyKilled a second time
+        guestAd.refuseRewards_ = true;
+        const NetId enemy2{0u, ActorKind::Enemy, 12u};
+        const EnemyKilledMsg k2{1002ULL, enemy2, 50u, 400u, 90u, 200u, Vec3{4, 5, 6}};
+        REQUIRE(host.emitEnemyKilled(k2));
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &guest}, [&] {
+            return guestAd.killCalls_.size() == 2u;
+        }));
+        CHECK_EQ(guest.status().enemyDeathsApplied, uint64_t{2});
+        CHECK_EQ(guest.status().rewardsApplied, uint64_t{1});
+        guestAd.refuseRewards_ = false;
+        guest.tick(++net.nowMs);
+        guest.tick(++net.nowMs);
+        CHECK_EQ(guestAd.appliedRewards_.size(), size_t{2});
+        CHECK_EQ(guest.status().rewardsApplied, uint64_t{2});
+        CHECK_EQ(guestAd.killCalls_.size(), size_t{2}); // Still called only once for enemy2!
+        CHECK_EQ(guest.status().enemyDeathsApplied, uint64_t{2});
+
+        // 1c. applyEnemyKilled returning false does NOT block rewards or break idempotency
+        guestAd.failEnemyKilled_ = true;
+        const NetId enemy3{0u, ActorKind::Enemy, 13u};
+        const EnemyKilledMsg k3{1003ULL, enemy3, 50u, 500u, 100u, 250u, Vec3{7, 8, 9}};
+        REQUIRE(host.emitEnemyKilled(k3));
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &guest}, [&] {
+            return guest.status().rewardsApplied == 3u;
+        }));
+        CHECK_EQ(guestAd.appliedRewards_.size(), size_t{3});
+        CHECK_EQ(guest.status().enemyDeathsApplied, uint64_t{2}); // Did not falsely increment
+        CHECK(!guest.status().errors.empty()); // Failure logged cleanly
+
+        guest.stop(net.nowMs);
+        host.stop(net.nowMs);
+    }
+
+    // 2. Delta Damage on Host (live HP beats stale 100 ms cached HP, plus fallback & clamping)
+    {
+        // 2a. Direct EnemyAuthorityRegistry::validateAndApplyHitDelta check
+        {
+            EnemyAuthorityRegistry reg;
+            const NetId enemyId{0u, ActorKind::Enemy, 41u};
+            EnemySnapshotMsg snap{};
+            snap.enemyNetId = enemyId;
+            snap.tick = 10u;
+            snap.hp = 100.0f;
+            snap.maxHp = 100.0f;
+            snap.flags = 1u;
+            reg.upsertEnemy(snap);
+
+            float liveHp = 60.0f; // Host locally damaged enemy 100 -> 60 between snapshots
+            int deltaCalls = 0;
+            bool usedDelta = false;
+            const HitIntentMsg hit{1ULL, NetId{2u, ActorKind::Arisen, 0u}, enemyId, 5u, 1u, 15.0f, Vec3{}};
+            const auto dmg = reg.validateAndApplyHitDelta(
+                hit,
+                [&](NetId id, float clampedDamage, float& outNewHp) {
+                    ++deltaCalls;
+                    CHECK(id == enemyId);
+                    CHECK_NEAR(clampedDamage, 15.0f, 1e-4);
+                    liveHp = std::max(0.0f, liveHp - clampedDamage);
+                    outNewHp = liveHp;
+                    return true;
+                },
+                50000.0f,
+                7u,
+                &usedDelta);
+            REQUIRE(dmg.has_value());
+            CHECK(usedDelta);
+            CHECK_EQ(deltaCalls, 1);
+            CHECK_NEAR(dmg->appliedDamage, 15.0f, 1e-4);
+            CHECK_NEAR(dmg->newHp, 45.0f, 1e-4); // 60 - 15 == 45, NOT stale 100 - 15 == 85!
+            CHECK_NEAR(reg.findEnemy(enemyId)->hp, 45.0f, 1e-4);
+
+            // Duplicate hit intent must NOT invoke delta callback again
+            CHECK(!reg.validateAndApplyHitDelta(
+                hit,
+                [&](NetId, float, float& outNewHp) {
+                    ++deltaCalls;
+                    outNewHp = 0.0f;
+                    return true;
+                },
+                50000.0f,
+                7u,
+                &usedDelta).has_value());
+            CHECK_EQ(deltaCalls, 1);
+
+            // Invalid negative/NaN outNewHp falls back safely to cached subtraction
+            const HitIntentMsg hitBadOut{2ULL, NetId{2u, ActorKind::Arisen, 0u}, enemyId, 5u, 1u, 10.0f, Vec3{}};
+            const auto dmgFallback = reg.validateAndApplyHitDelta(
+                hitBadOut,
+                [&](NetId, float, float& outNewHp) {
+                    outNewHp = -5.0f;
+                    return true;
+                },
+                50000.0f,
+                7u,
+                &usedDelta);
+            REQUIRE(dmgFallback.has_value());
+            CHECK(!usedDelta);
+            CHECK_NEAR(dmgFallback->newHp, 35.0f, 1e-4); // 45 - 10 == 35
+        }
+
+        // 2b. End-to-end 2P CoopSessionRunner: delta adapter wins & skips redundant host applyDamageApplied;
+        //     fallback adapter uses cached HP subtraction & receives host applyDamageApplied
+        class DeltaHostAdapter final : public IGameAdapter {
+        public:
+            explicit DeltaHostAdapter(GameBuildId b) : build_(b) {}
+            GameBuildId build() const override { return build_; }
+            bool isBuildVerified() const override { return true; }
+            bool atSafePoint() const override { return true; }
+            ActorHandle spawnPuppet(const CharacterProfileMsg&, LocalEngineSlot) override { return nextHandle_++; }
+            void despawnPuppet(ActorHandle) override {}
+            void applyState(ActorHandle, const ActorStateSample&) override {}
+            ActorStateSample sampleLocal(NetId) override {
+                ActorStateSample s{};
+                s.hp = 100.0f;
+                s.maxHp = 100.0f;
+                s.flags = 1u;
+                return s;
+            }
+            bool parkMainPawn(bool) override { return true; }
+            bool playVoice(ActorHandle, const VoiceGrantMsg&) override { return true; }
+            bool applyLocalRewards(const LocalRewardGrant&) override { return true; }
+            bool spawnInstancedLoot(const InstancedLootRoll&) override { return true; }
+            bool applyQuestAdvance(const QuestSyncEventMsg&) override { return true; }
+            bool setSaveMode(SaveMode) override { return true; }
+            bool setRiftUploadsBlocked(bool) override { return true; }
+            bool applyHostEnemyHitDelta(NetId enemyNetId, float damage, float& outNewHp) override {
+                ++deltaAttempts_;
+                if (!enableDelta_) return false;
+                auto it = liveEnemyHp_.find(enemyNetId);
+                if (it == liveEnemyHp_.end()) return false;
+                lastClampedDamage_ = damage;
+                it->second = std::max(0.0f, it->second - damage);
+                outNewHp = it->second;
+                return true;
+            }
+            bool applyDamageApplied(const DamageAppliedMsg& dmg) override {
+                appliedDamages_.push_back(dmg);
+                return true;
+            }
+
+            GameBuildId build_;
+            ActorHandle nextHandle_{10};
+            bool enableDelta_{true};
+            int deltaAttempts_{0};
+            float lastClampedDamage_{0.0f};
+            std::unordered_map<NetId, float, NetIdHash> liveEnemyHp_;
+            std::vector<DamageAppliedMsg> appliedDamages_;
+        };
+
+        LoopbackPipeNetwork net;
+        LoopbackPipeNetwork::Endpoint epHost(net, 0x3611ULL);
+        LoopbackPipeNetwork::Endpoint epGuest(net, 0x3612ULL);
+        const GameBuildId build{GameId::DD2, {}, 2u};
+        DeltaHostAdapter hostAd(build), guestAd(build);
+
+        SessionRunnerConfig hCfg{};
+        hCfg.isHost = true;
+        hCfg.build = build;
+        hCfg.playerName = "Host";
+        hCfg.pawnName = "HP";
+        hCfg.connectionNonce = 301;
+        SessionRunnerConfig gCfg = hCfg;
+        gCfg.isHost = false;
+        gCfg.hostPeerId = 0x3611ULL;
+        gCfg.requestedPlayerId = 2;
+        gCfg.playerName = "Guest";
+        gCfg.pawnName = "GP";
+        gCfg.connectionNonce = 302;
+
+        CoopSessionRunner host(epHost, hostAd, hCfg);
+        CoopSessionRunner guest(epGuest, guestAd, gCfg);
+        CanonicalPartySnapshot base{};
+        REQUIRE(host.start(net.nowMs, true, base));
+        REQUIRE(guest.start(net.nowMs, true, base));
+        REQUIRE(pumpUntil(net, 20, 4000, {&host, &guest}, [&] {
+            return host.status().activeHumanCount == 2 && guest.status().activeHumanCount == 2 &&
+                   host.status().state == SessionState::Active && guest.status().state == SessionState::Active;
+        }));
+
+        const NetId enemyDelta{0u, ActorKind::Enemy, 51u};
+        EnemySnapshotMsg snap1{};
+        snap1.enemyNetId = enemyDelta;
+        snap1.tick = 1u;
+        snap1.hp = 100.0f;
+        snap1.maxHp = 100.0f;
+        snap1.flags = 1u;
+        REQUIRE(host.upsertHostEnemy(snap1));
+        hostAd.liveEnemyHp_[enemyDelta] = 60.0f; // Host dealt 40 dmg locally between ticks
+
+        REQUIRE(guest.submitLocalHitIntent(enemyDelta, 10u, 1u, 15.0f, Vec3{1, 2, 3}));
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &guest}, [&] {
+            return guestAd.appliedDamages_.size() == 1u;
+        }));
+        CHECK_EQ(hostAd.deltaAttempts_, 1);
+        CHECK_EQ(hostAd.appliedDamages_.size(), size_t{0}); // Host did NOT double-subtract via applyDamageApplied!
+        REQUIRE(host.hostEnemyHp(enemyDelta).has_value());
+        CHECK_NEAR(*host.hostEnemyHp(enemyDelta), 45.0f, 1e-4);
+        CHECK_NEAR(guestAd.appliedDamages_[0].appliedDamage, 15.0f, 1e-4);
+        CHECK_NEAR(guestAd.appliedDamages_[0].newHp, 45.0f, 1e-4);
+
+        // Huge raw damage gets clamped to 50000 before hitting adapter delta
+        const NetId enemyClamp{0u, ActorKind::Enemy, 52u};
+        EnemySnapshotMsg snapClamp = snap1;
+        snapClamp.enemyNetId = enemyClamp;
+        snapClamp.hp = 100000.0f;
+        snapClamp.maxHp = 100000.0f;
+        REQUIRE(host.upsertHostEnemy(snapClamp));
+        hostAd.liveEnemyHp_[enemyClamp] = 90000.0f;
+        REQUIRE(guest.submitLocalHitIntent(enemyClamp, 10u, 1u, 999999.0f, Vec3{}));
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &guest}, [&] {
+            return guestAd.appliedDamages_.size() == 2u;
+        }));
+        CHECK_NEAR(hostAd.lastClampedDamage_, 50000.0f, 1e-4);
+        CHECK_NEAR(guestAd.appliedDamages_[1].newHp, 40000.0f, 1e-4);
+
+        // Fallback when applyHostEnemyHitDelta returns false
+        hostAd.enableDelta_ = false;
+        const NetId enemyFallback{0u, ActorKind::Enemy, 53u};
+        EnemySnapshotMsg snapFb = snap1;
+        snapFb.enemyNetId = enemyFallback;
+        REQUIRE(host.upsertHostEnemy(snapFb));
+        REQUIRE(guest.submitLocalHitIntent(enemyFallback, 10u, 1u, 15.0f, Vec3{}));
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &guest}, [&] {
+            return guestAd.appliedDamages_.size() == 3u;
+        }));
+        CHECK_EQ(hostAd.appliedDamages_.size(), size_t{1}); // Fallback DOES call host applyDamageApplied
+        CHECK_NEAR(hostAd.appliedDamages_[0].newHp, 85.0f, 1e-4);
+        CHECK_NEAR(guestAd.appliedDamages_[2].newHp, 85.0f, 1e-4);
+        CHECK_NEAR(*host.hostEnemyHp(enemyFallback), 85.0f, 1e-4);
+
+        guest.stop(net.nowMs);
+        host.stop(net.nowMs);
+    }
+
+    // 3. EnemyInterpolationRegistry (push/sample midpoint, fallback tick, remove, bounded eviction, clear)
+    {
+        EnemyInterpolationRegistry reg(3u, 4u);
+        const NetId e1{0u, ActorKind::Enemy, 1u};
+        EnemySnapshotMsg s1{};
+        s1.enemyNetId = e1;
+        s1.tick = 10u;
+        s1.position = Vec3{0.0f, 0.0f, 0.0f};
+        s1.velocity = Vec3{1.0f, 2.0f, 3.0f};
+        s1.rotation = Quat{0.0f, 0.0f, 0.0f, 1.0f};
+        s1.hp = 100.0f;
+        s1.maxHp = 100.0f;
+        s1.flags = 1u;
+        s1.aiState = 7u;
+
+        EnemySnapshotMsg s2 = s1;
+        s2.tick = 20u;
+        s2.position = Vec3{10.0f, 20.0f, 30.0f};
+        s2.hp = 80.0f;
+
+        reg.push(s1, 10u);
+        reg.push(s2, 20u);
+
+        // renderTick = 18 with delayTicks = 3 -> targetTick = 15 (exact midpoint between 10 and 20)
+        InterpolatedPose mid{};
+        REQUIRE(reg.sample(e1, 18u, mid));
+        CHECK(mid.valid);
+        CHECK_NEAR(mid.position.x, 5.0f, 1e-4);
+        CHECK_NEAR(mid.position.y, 10.0f, 1e-4);
+        CHECK_NEAR(mid.position.z, 15.0f, 1e-4);
+        CHECK_EQ(mid.locomotionState, 7u);
+        CHECK_NEAR(mid.hp, 80.0f, 1e-4);
+
+        // Fractional sampling (targetTick = 12.5 -> 25% of span)
+        InterpolatedPose qtr{};
+        REQUIRE(reg.sampleFractional(e1, 15.5, qtr));
+        CHECK_NEAR(qtr.position.x, 2.5f, 1e-4);
+        CHECK_NEAR(qtr.position.y, 5.0f, 1e-4);
+        CHECK_NEAR(qtr.position.z, 7.5f, 1e-4);
+
+        // Fallback tick when snap.tick == 0 uses the explicit tick parameter
+        const NetId e2{0u, ActorKind::Enemy, 2u};
+        EnemySnapshotMsg z1{};
+        z1.enemyNetId = e2;
+        z1.tick = 0u;
+        z1.position = Vec3{0.0f, 0.0f, 0.0f};
+        z1.rotation = Quat{0.0f, 0.0f, 0.0f, 1.0f};
+        EnemySnapshotMsg z2 = z1;
+        z2.position = Vec3{100.0f, 0.0f, 0.0f};
+        reg.push(z1, 30u);
+        reg.push(z2, 40u);
+        InterpolatedPose zMid{};
+        REQUIRE(reg.sample(e2, 38u, zMid));
+        CHECK_NEAR(zMid.position.x, 50.0f, 1e-4);
+
+        // Bounded eviction (maxEnemies = 4): pushing e3, e4, e5 evicts oldest e1 (lastSeenTick = 20)
+        for (uint16_t idx = 3; idx <= 5; ++idx) {
+            EnemySnapshotMsg sn{};
+            sn.enemyNetId = NetId{0u, ActorKind::Enemy, idx};
+            sn.tick = static_cast<SimTick>(40u + idx * 10u);
+            sn.position = Vec3{static_cast<float>(idx), 0.0f, 0.0f};
+            sn.rotation = Quat{0.0f, 0.0f, 0.0f, 1.0f};
+            reg.push(sn, sn.tick);
+        }
+        CHECK_EQ(reg.size(), size_t{4});
+        InterpolatedPose tmp{};
+        CHECK(!reg.sample(e1, 90u, tmp)); // Oldest evicted
+        CHECK(reg.sample(NetId{0u, ActorKind::Enemy, 5u}, 95u, tmp));
+
+        // Remove and clear
+        CHECK(reg.remove(e2));
+        CHECK(!reg.remove(e2));
+        CHECK(!reg.sample(e2, 45u, tmp));
+        CHECK_EQ(reg.size(), size_t{3});
+        reg.clear();
+        CHECK_EQ(reg.size(), size_t{0});
+
+        // Default cap is 128 entries
+        EnemyInterpolationRegistry defaultReg;
+        CHECK_EQ(defaultReg.maxEnemies(), size_t{128});
+        for (uint16_t i = 1; i <= 140; ++i) {
+            EnemySnapshotMsg sn{};
+            sn.enemyNetId = NetId{0u, ActorKind::Enemy, i};
+            sn.tick = i;
+            sn.rotation = Quat{0.0f, 0.0f, 0.0f, 1.0f};
+            defaultReg.push(sn, i);
+        }
+        CHECK_EQ(defaultReg.size(), size_t{128});
+    }
+
+    // 4. Clock Drift EMA Correction on Pong (bounded smooth adjustment, ignores huge stale RTT)
+    {
+        LoopbackPipeNetwork net;
+        LoopbackPipeNetwork::Endpoint epHost(net, 0x3621ULL);
+        LoopbackPipeNetwork::Endpoint epGuest(net, 0x3622ULL);
+        const GameBuildId build{GameId::DD2, {}, 2u};
+        MockGameAdapter hostAd(1, build), guestAd(2, build);
+
+        SessionRunnerConfig hCfg{};
+        hCfg.isHost = true;
+        hCfg.build = build;
+        hCfg.playerName = "Host";
+        hCfg.pawnName = "HP";
+        hCfg.connectionNonce = 401;
+        SessionRunnerConfig gCfg = hCfg;
+        gCfg.isHost = false;
+        gCfg.hostPeerId = 0x3621ULL;
+        gCfg.requestedPlayerId = 2;
+        gCfg.playerName = "Guest";
+        gCfg.pawnName = "GP";
+        gCfg.connectionNonce = 402;
+
+        CoopSessionRunner host(epHost, hostAd, hCfg);
+        CoopSessionRunner guest(epGuest, guestAd, gCfg);
+        CanonicalPartySnapshot base{};
+        REQUIRE(host.start(net.nowMs, true, base));
+        REQUIRE(guest.start(net.nowMs, true, base));
+        REQUIRE(pumpUntil(net, 20, 4000, {&host, &guest}, [&] {
+            return host.status().activeHumanCount == 2 && guest.status().activeHumanCount == 2 &&
+                   host.status().state == SessionState::Active && guest.status().state == SessionState::Active;
+        }));
+
+        // Drift host clock +2000 ms (+60 ticks at 30 Hz) ahead of guest clock, then exchange Pings/Pongs
+        // with a realistic 40 ms RTT between Ping send and Pong receive.
+        uint64_t guestNow = net.nowMs;
+        uint64_t hostNow = net.nowMs + 2000;
+        const SimTick initialOffset = guest.clockTickOffset();
+
+        // Advance guest 2100 ms so it sends a Ping, host ticks at hostNow and replies Pong,
+        // guest receives Pong 40 ms later (valid RTT = 40 ms < 5000 ms).
+        guestNow += 2100;
+        hostNow += 2100;
+        guest.tick(guestNow); // Sends Ping{..., guestNow}
+        host.tick(hostNow);   // Receives Ping, sends Pong{..., guestNow, hostSimTick}
+        guestNow += 40;
+        hostNow += 40;
+        guest.tick(guestNow); // Receives Pong with RTT = 40 ms
+
+        const int32_t firstDelta = static_cast<int32_t>(guest.clockTickOffset() - initialOffset);
+        CHECK(firstDelta > 0);
+        CHECK(firstDelta <= 15); // Gentle bounded EMA step, NOT a 60-tick snap jump!
+        CHECK_EQ(guest.smoothedRttMs(), 40u);
+
+        // Exchange several more Pongs -> guest clock converges smoothly toward host clock
+        for (int round = 0; round < 8; ++round) {
+            guestNow += 2000;
+            hostNow += 2000;
+            guest.tick(guestNow);
+            host.tick(hostNow);
+            guestNow += 40;
+            hostNow += 40;
+            guest.tick(guestNow);
+        }
+        const int32_t residual = static_cast<int32_t>(host.currentSimTick() - guest.currentSimTick());
+        CHECK(std::abs(residual) <= 4);
+
+        // Stale Pong with RTT >= 5000 ms must be ignored completely (no jump in tickOffset_)
+        const SimTick offsetBeforeStale = guest.clockTickOffset();
+        guestNow += 2000;
+        hostNow += 4000; // Extra +2000 ms drift on host
+        guest.tick(guestNow); // Sends Ping at guestNow
+        host.tick(hostNow);   // Host replies Pong immediately
+        guestNow += 6000;     // Guest receives Pong 6000 ms later -> RTT = 6000 >= 5000 ms!
+        guest.tick(guestNow);
+        CHECK_EQ(guest.clockTickOffset(), offsetBeforeStale);
+
+        // Negative drift (guest clock ahead of host clock) adjusts downward gently without underflow
+        const SimTick offsetBeforeNeg = guest.clockTickOffset();
+        guestNow += 3000; // Guest advances 3000 ms while host only advances 1000 ms -> guest ahead by ~60 ticks
+        hostNow += 1000;
+        guest.tick(guestNow);
+        host.tick(hostNow);
+        guestNow += 40;
+        hostNow += 40;
+        guest.tick(guestNow);
+        const int32_t negDelta = static_cast<int32_t>(guest.clockTickOffset() - offsetBeforeNeg);
+        CHECK(negDelta < 0);
+        CHECK(negDelta >= -15);
+        CHECK(guest.currentSimTick() < 0x80000000u); // No uint32 underflow
+
+        guest.stop(guestNow);
+        host.stop(hostNow);
+    }
+
+    // 5. Shared Chest Double-Open Guard (15-second session-wide dedup for sourceType == 2)
+    {
+        // 5a. Direct ProgressionTracker checks with explicit nowMs
+        {
+            ProgressionTracker pt(9999ULL);
+            const ItemPickupDupMsg chestP2{1ULL, 2u, 55, 4, 2u};
+            const ItemPickupDupMsg chestP3Same{2ULL, 3u, 55, 4, 2u};
+            const ItemPickupDupMsg chestP3DiffItem{3ULL, 3u, 56, 4, 2u};
+            const ItemPickupDupMsg chestP3DiffCount{4ULL, 3u, 55, 2, 2u};
+            const ItemPickupDupMsg gatherP2{5ULL, 2u, 55, 4, 1u};
+            const ItemPickupDupMsg gatherP3{6ULL, 3u, 55, 4, 1u};
+
+            // Pending chest blocks concurrent duplicate; abort releases it
+            CHECK(pt.reserveItemPickupDup(chestP2, 1000));
+            CHECK(!pt.reserveItemPickupDup(chestP3Same, 1050));
+            CHECK(pt.abortItemPickupDup(2u, 1ULL));
+            CHECK(pt.reserveItemPickupDup(chestP2, 1000));
+            CHECK(pt.commitItemPickupDup(2u, 1ULL, 1000));
+
+            // Within 15,000 ms: same (itemId, count) chest from another player is rejected
+            CHECK(!pt.reserveItemPickupDup(chestP3Same, 5000));
+            CHECK(!pt.reserveItemPickupDup(chestP3Same, 15999));
+
+            // Different (itemId, count) chest is allowed immediately
+            CHECK(pt.reserveItemPickupDup(chestP3DiffItem, 5000));
+            CHECK(pt.commitItemPickupDup(3u, 3ULL, 5000));
+            CHECK(pt.reserveItemPickupDup(chestP3DiffCount, 5000));
+            CHECK(pt.commitItemPickupDup(3u, 4ULL, 5000));
+
+            // Non-chest sourceType == 1 (Gather) ALWAYS shares even with same (itemId, count)
+            CHECK(pt.reserveItemPickupDup(gatherP2, 5000));
+            CHECK(pt.commitItemPickupDup(2u, 5ULL, 5000));
+            CHECK(pt.reserveItemPickupDup(gatherP3, 5100));
+            CHECK(pt.commitItemPickupDup(3u, 6ULL, 5100));
+
+            // After 15,000 ms (1000 + 15000 == 16000): same chest key allowed again
+            CHECK(pt.reserveItemPickupDup(chestP3Same, 16000));
+            CHECK(pt.commitItemPickupDup(3u, 2ULL, 16000));
+
+            // reset() clears chest window immediately
+            pt.reset(9999ULL);
+            CHECK(!pt.isChestInDedupWindow(55, 4, 16500));
+            CHECK(pt.reserveItemPickupDup(chestP3Same, 16500));
+        }
+
+        // 5b. End-to-end 3P CoopSessionRunner: Host opens chest, Guest opens same chest 2s later -> suppressed!
+        //     Different chest or non-chest always shares; after 15s same chest key shares again; stop clears window.
+        LoopbackPipeNetwork net;
+        LoopbackPipeNetwork::Endpoint epHost(net, 0x3631ULL);
+        LoopbackPipeNetwork::Endpoint epP2(net, 0x3632ULL);
+        LoopbackPipeNetwork::Endpoint epP3(net, 0x3633ULL);
+        const GameBuildId build{GameId::DD2, {}, 2u};
+        MockGameAdapter hostAd(1, build), p2Ad(2, build), p3Ad(3, build);
+
+        auto mkCfg = [&](bool isHost, PlayerId id, uint32_t nonce) {
+            SessionRunnerConfig cfg{};
+            cfg.isHost = isHost;
+            cfg.build = build;
+            cfg.requestedPlayerId = id;
+            cfg.hostPeerId = 0x3631ULL;
+            cfg.playerName = "P" + std::to_string(id);
+            cfg.pawnName = "Pawn" + std::to_string(id);
+            cfg.connectionNonce = nonce;
+            return cfg;
+        };
+
+        CoopSessionRunner host(epHost, hostAd, mkCfg(true, 1, 501));
+        CoopSessionRunner p2(epP2, p2Ad, mkCfg(false, 2, 502));
+        CoopSessionRunner p3(epP3, p3Ad, mkCfg(false, 3, 503));
+        CanonicalPartySnapshot base{};
+        REQUIRE(host.start(net.nowMs, true, base));
+        REQUIRE(p2.start(net.nowMs, true, base));
+        REQUIRE(p3.start(net.nowMs, true, base));
+        REQUIRE(pumpUntil(net, 20, 4000, {&host, &p2, &p3}, [&] {
+            return host.status().activeHumanCount == 3 &&
+                   p2.status().activeHumanCount == 3 &&
+                   p3.status().activeHumanCount == 3;
+        }));
+
+        // Host opens chest (500, 3, sourceType=2) -> P2 and P3 get 1x each, Host (origin) gets 0
+        REQUIRE(host.submitItemPickupDup(500, 3, 2u));
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &p2, &p3}, [&] {
+            return p2Ad.appliedPickups_.size() == 1u && p3Ad.appliedPickups_.size() == 1u;
+        }));
+        CHECK_EQ(hostAd.appliedPickups_.size(), size_t{0});
+
+        // 2 seconds later (within 15s), P2 opens the SAME physical chest (500, 3, sourceType=2) -> suppressed!
+        net.nowMs += 2000;
+        REQUIRE(p2.submitItemPickupDup(500, 3, 2u));
+        for (int i = 0; i < 15; ++i) {
+            net.nowMs += 50;
+            host.tick(net.nowMs);
+            p2.tick(net.nowMs);
+            p3.tick(net.nowMs);
+        }
+        CHECK_EQ(hostAd.appliedPickups_.size(), size_t{0}); // Host NOT double-granted!
+        CHECK_EQ(p3Ad.appliedPickups_.size(), size_t{1});   // P3 NOT double-granted!
+
+        // Different chest (501, 3, sourceType=2) shares immediately
+        REQUIRE(p2.submitItemPickupDup(501, 3, 2u));
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &p2, &p3}, [&] {
+            return hostAd.appliedPickups_.size() == 1u && p3Ad.appliedPickups_.size() == 2u;
+        }));
+
+        // Non-chest Gather (500, 3, sourceType=1) from Host AND P2 both share cleanly
+        REQUIRE(host.submitItemPickupDup(500, 3, 1u));
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &p2, &p3}, [&] {
+            return p2Ad.appliedPickups_.size() == 2u && p3Ad.appliedPickups_.size() == 3u;
+        }));
+        REQUIRE(p2.submitItemPickupDup(500, 3, 1u));
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &p2, &p3}, [&] {
+            return hostAd.appliedPickups_.size() == 2u && p3Ad.appliedPickups_.size() == 4u;
+        }));
+
+        // Advance past 15,000 ms (staying under idle timeout by ticking smoothly) -> same chest (500, 3) shares again!
+        for (int i = 0; i < 160; ++i) {
+            net.nowMs += 100;
+            host.tick(net.nowMs);
+            p2.tick(net.nowMs);
+            p3.tick(net.nowMs);
+        }
+        REQUIRE(p2.submitItemPickupDup(500, 3, 2u));
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &p2, &p3}, [&] {
+            return hostAd.appliedPickups_.size() == 3u && p3Ad.appliedPickups_.size() == 5u;
+        }));
+
+        // stop() clears chest window immediately upon restart (within 15s of prior chest open)
+        host.stop(net.nowMs);
+        p2.stop(net.nowMs);
+        p3.stop(net.nowMs);
+
+        net.nowMs += 500;
+        REQUIRE(host.start(net.nowMs, true, base));
+        REQUIRE(p2.start(net.nowMs, true, base));
+        REQUIRE(pumpUntil(net, 20, 4000, {&host, &p2}, [&] {
+            return host.status().activeHumanCount == 2 && p2.status().activeHumanCount == 2;
+        }));
+        const size_t p2BeforeRestart = p2Ad.appliedPickups_.size();
+        REQUIRE(host.submitItemPickupDup(500, 3, 2u)); // Same (500, 3) within 15s, but post-stop()!
+        REQUIRE(pumpUntil(net, 20, 2000, {&host, &p2}, [&] {
+            return p2Ad.appliedPickups_.size() == p2BeforeRestart + 1u;
+        }));
+        host.stop(net.nowMs);
+        p2.stop(net.nowMs);
     }
 }

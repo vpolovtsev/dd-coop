@@ -104,6 +104,100 @@ constexpr const char* kTargetTypes[]{
     "app.HumanNavigationController",
     "app.AISituationAgent",
     "app.AIBlackBoardController",
+    // Wave 0 Priority 0: Animation, Pawn Replacement, Enemies, Warp
+    "via.motion.Motion",
+    "via.motion.TreeLayer",
+    "via.motion.TransitionState",
+    "via.motion.ExpressionUpdate",
+    "via.Uint3",
+    "app.ActionManager",
+    "app.LocomotionController",
+    "app.LocomotionAction",
+    "app.LocomotionAction.EnumStep",
+    "app.LocomotionSpeedTypeEnum",
+    "app.Character.EnumLocomotionKind",
+    "app.Accessor_CharacterMotionVariables",
+    "app.Accessor_HumanMotionVariables",
+    "app.HumanActionSelector",
+    "app.HumanMotionLayerController",
+    "app.HumanLocomotionAddBlendController",
+    "app.HumanCommonActionController",
+    "app.HumanMotionID",
+    "app.LocomotionMotionSetting",
+    "app.ForwardRootMotionController",
+    "app.PawnManager.LostTimerStatus",
+    "app.PawnWarpKeyLocationController",
+    "app.PawnManager.PawnID",
+    "app.Ch200000",
+    "app.EnemyController",
+    "app.ContextHolder",
+    "app.UniqueID",
+    "app.InstanceInfo",
+    "app.CharacterWarpOption",
+    // Wave 0 Priority 1: Appearance, Equipment, Names, Camera
+    "app.PartSwapper",
+    "app.PartSwapperRoot",
+    "app.PartSwapHumanContext",
+    "app.CharacterEditDefine.MetaData",
+    "app.CharacterEditDefine.SwapInfo",
+    "app.CharacterEditManager.SwapPrepareGroup",
+    "app.CharacterEditManager.PartsInstantiate",
+    "app.charaedit.ch000.AppearanceData",
+    "app.charaedit.ch000.CostumeData",
+    "app.ReadOnlyEquipData",
+    "app.EquipData",
+    "app.ItemCommonParam",
+    "app.WeaponID",
+    "app.Character.JobEnum",
+    "app.JobContext",
+    "app.HumanJobChanger",
+    "app.PlayerPersonalDataContext",
+    "app.PawnDataContext",
+    "app.MainPawnDataContext",
+    "app.PawnOwnerContext",
+    "app.HumanCloneNode",
+    "via.SceneManager",
+    "via.SceneView",
+    "via.Camera",
+    "via.Joint",
+    // Wave 0 Priority 2: Items, Gold, XP
+    "app.ItemManager.GetItemEventType",
+    "app.ItemDefine.GetItemOption",
+    "app.ItemDropLottery",
+    "app.ItemDropLottery.ItemResult",
+    "app.ItemCashData",
+    "app.ItemManager.StorageMasterData",
+    "app.ItemDefine.StorageData",
+    "app.ItemDefine.EnhanceParam",
+    "app.ItemDefine.EquipmentAbilityParam",
+    "app.TreasureBoxGimmickContext",
+    "app.GatherContext",
+    "app.CharaDropItemDriver",
+    "app.ExpDispenser.ExpRecipient",
+    "app.HitController.DamageInfo",
+    "via.rds.Mandrake",
+    // Wave 0 Priority 3: Dialogue, Voice, Time, Weather, Quests
+    "app.TalkEventManager.RequestData",
+    "app.TalkEventManager.PlayRequest",
+    "app.TalkEventDefine.ID",
+    "app.TalkEventDefine.EventType",
+    "app.TalkEventPlayerInfo",
+    "app.TalkEventDynamicResource",
+    "app.TalkEventDialogueUserData.ChoiceSegment",
+    "app.WwiseVoiceController",
+    "app.WwiseContainerApp",
+    "app.WwiseVoiceRequestData",
+    "app.WwiseVoiceRequestDataTable",
+    "soundlib.SoundManager.RequestInfo",
+    "via.gui.GenderType",
+    "app.WeatherManager.WeatherEnum",
+    "app.WeatherArea",
+    "app.TimeManager.TimeZoneType",
+    "app.QuestDefine.ID",
+    "app.QuestContext",
+    "app.QuestProgressData",
+    "app.QuestProcessor",
+    "app.QuestController",
 };
 
 constexpr uint32_t kNumTargetTypes = static_cast<uint32_t>(sizeof(kTargetTypes) / sizeof(kTargetTypes[0]));
@@ -270,15 +364,39 @@ void TdbProbe::tick(const std::filesystem::path& root, bool refresh) {
                 dumpSingleType(sigFile_, def, name, managed, sigMethods_, sigFields_);
             }
             if (sigCursor_ >= kNumTargetTypes) {
-                sigFile_ << "#complete types=" << kNumTargetTypes
+                uint32_t dynamicTypes = 0;
+                const uint32_t scanLimit = count < 500000u ? count : 500000u;
+                for (uint32_t idx = 0; idx < scanLimit && dynamicTypes < 16u; ++idx) {
+                    const auto* def = tdb->get_type(idx);
+                    if (!def) continue;
+                    const auto full = safeFullName(def);
+                    bool matched = false;
+                    constexpr std::string_view needle = "motionfsm";
+                    if (full.size() >= needle.size()) {
+                        for (size_t pos = 0; pos + needle.size() <= full.size(); ++pos) {
+                            bool eq = true;
+                            for (size_t k = 0; k < needle.size(); ++k) {
+                                char c = full[pos + k];
+                                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                                if (c != needle[k]) { eq = false; break; }
+                            }
+                            if (eq) { matched = true; break; }
+                        }
+                    }
+                    if (!matched) continue;
+                    dumpSingleType(sigFile_, def, full.c_str(), false, sigMethods_, sigFields_);
+                    ++dynamicTypes;
+                }
+                const uint32_t totalTypes = kNumTargetTypes + dynamicTypes;
+                sigFile_ << "#complete types=" << totalTypes
                          << " methods=" << sigMethods_
                          << " fields=" << sigFields_ << '\n';
                 sigFile_.flush();
                 const bool ok = !sigFile_.fail();
                 sigFile_.close();
                 sigsFinished_ = true;
-                logLine(std::format("event=native_sigs types={} methods={} fields={} written={}",
-                                    kNumTargetTypes, sigMethods_, sigFields_, ok));
+                logLine(std::format("event=native_sigs types={} dynamicMotionFsm={} methods={} fields={} written={}",
+                                    totalTypes, dynamicTypes, sigMethods_, sigFields_, ok));
             }
         }
     }

@@ -21,7 +21,7 @@ set(dd1_sources
     src/hook_manager.cpp
     src/sig_scan.cpp
 )
-add_library(dd1_coop SHARED dinput8.def src/proxy.cpp src/dd1_overlay.cpp ${dd1_sources})
+add_library(dd1_coop SHARED dinput8.def src/proxy.cpp src/dd1_crash.cpp src/dd1_overlay.cpp ${dd1_sources})
 set_target_properties(dd1_coop PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_link_libraries(dd1_coop PRIVATE dd_coop_core udp_loopback steam_legacy dd1_minhook bcrypt dxguid gdi32 user32)
 ddcoop_enable_warnings(dd1_coop)

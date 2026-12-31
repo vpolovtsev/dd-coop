@@ -47,6 +47,13 @@ constexpr const char* states[]{"Solo", "Arming", "Lobby", "Handshake", "ProfileE
 constexpr const char* roles[]{"Empty", "HostArisen", "HostMainPawn", "GuestArisen", "GuestMainPawn"};
 constexpr const char* phases[]{"Idle", "SnapshotCanonical", "SanitizedForWrite", "WriteInProgress",
                                "RebindingCoop", "Faulted"};
+constexpr const char* bindings[]{"WaitingForPose", "Bound", "MissingSupportPawn", "DifferentArea"};
+
+const auto counterFrequency = [] {
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    return frequency.QuadPart;
+}();
 
 bool regularFile(const std::filesystem::path& path) noexcept {
     const auto attributes = GetFileAttributesW(path.c_str());
@@ -110,6 +117,8 @@ Dd1CoopRuntime::Dd1CoopRuntime(Dd1CoopAdapter& adapter, const Log& log,
         config_.audioVoiceEnabled &= explicitAudio;
     }
     cached_.hostSpeaksIn3P = config_.hostSpeaksIn3P;
+    adapter_.setFeatures({config_.nativeMotionWrites, config_.nativeAppearanceWrites,
+                          config_.enemySyncEnabled, config_.combatSyncEnabled});
     adapter_.setAudioVoiceEnabled(!enabled_ && config_.audioVoiceEnabled);
 }
 
@@ -186,11 +195,7 @@ bool Dd1CoopRuntime::pollHarness() noexcept {
             if (!enabled) {
                 const auto last = lastPublishMs_.load();
                 const auto elapsed = GetTickCount64() - last;
-                if (!last || elapsed >= 1000) writeStatus();
-                else if (elapsed >= 250) {
-                    const auto snapshot = overlaySnapshot();
-                    if (snapshot.transportMode != "none" || !snapshot.subtitles.empty()) writeStatus();
-                }
+                if (!last || elapsed >= 500) writeStatus();
             }
         }
         return enabled && consume(commandPath_, true);
@@ -462,7 +467,7 @@ void Dd1CoopRuntime::start(const SessionCommand& cmd, std::uint64_t now) {
     if (!steamLobby_->isValid()) return failSteam(now, "Steam unavailable");
     steamTransport_ = std::make_unique<platform::SteamLegacyTransport>(*steamLobby_);
     if (!steamTransport_->isValid() || !(cmd.kind == Command::HostSteam
-        ? steamLobby_->createLobby(kMaxPartySize, "1") : steamLobby_->joinLobby(cmd.lobbyId)))
+        ? steamLobby_->createLobby(kMaxPartySize, "2") : steamLobby_->joinLobby(cmd.lobbyId)))
         failSteam(now, "Steam lobby request failed");
 }
 
@@ -499,7 +504,7 @@ void Dd1CoopRuntime::pollSteam(std::uint64_t now) {
                 return failSteam(now, "Steam lobby no longer available");
             if (ev.type == LobbyEventType::Created) {
                 log_.write("event=dd1_steam_created lobbyId=%llu", ev.lobbyId);
-                if (!steamLobby_->setMetadata("dd_coop_ver", "1"))
+                if (!steamLobby_->setMetadata("dd_coop_ver", "2"))
                     return failSteam(now, "Steam lobby metadata failed");
             } else if (!steamLobby_->hostPeerId() || steamLobby_->isHost()) {
                 return failSteam(now, "Steam host unavailable");
@@ -603,11 +608,13 @@ void Dd1CoopRuntime::startRunner(const SessionCommand& cmd, std::uint64_t now) {
 
 void Dd1CoopRuntime::stop(std::uint64_t now) {
     if (!dd1_hooks::gameThreadActive()) return;
+    dd1_hooks::clearPuppetPoses();
     dinput_inject::setHarnessEnabled(false);
     ++backupGeneration_;
     backupVerifiedReal_ = false;
     awaitingWorld_ = startedByHarness_ = lowHp_ = inCombat_ = false;
     nextCombatMs_ = nextWarningMs_ = 0;
+    nextCombatTickMs_ = nextAutoVoiceMs_ = nextWorldMs_ = 0;
     resetCombat();
     pendingStart_.reset();
     runnerRentalIds_.clear();
@@ -644,6 +651,7 @@ void Dd1CoopRuntime::stop(std::uint64_t now) {
     world_.mainPawnParkedLive = world_.extraPuppetActive = false;
     world_.extraPuppetPos = {};
     world_.extraPuppetName.clear();
+    world_.remotePuppets.clear();
     transportMode_ = "none";
     steamState_ = "idle";
     steamLobbyId_ = steamMembersCount_ = 0;
@@ -698,6 +706,8 @@ void Dd1CoopRuntime::recoverFault() noexcept {
 void Dd1CoopRuntime::resetCombat() noexcept {
     lastLocalMotionId_ = 0;
     nextActionMs_ = nextClimbMs_ = 0;
+    lastEnemySimTick_ = 0;
+    lastEnemySimTickMs_ = 0;
     pendingAction_ = climbingActive_ = false;
     lastClimbTarget_ = {};
 }
@@ -753,8 +763,27 @@ bool Dd1CoopRuntime::invalidateChangedPlayer() {
 
 void Dd1CoopRuntime::onGameThreadTick() noexcept {
     try {
+        LARGE_INTEGER startTime{};
+        QueryPerformanceCounter(&startTime);
         std::lock_guard session(sessionMutex_);
         if (!dd1_hooks::gameThreadActive() || !adapter_.isBuildVerified() || !dd1_hooks::hooksArmed()) return;
+        adapter_.beginFrameCache();
+        struct TickScope {
+            Dd1CoopRuntime& owner;
+            LARGE_INTEGER start;
+            ~TickScope() {
+                owner.adapter_.endFrameCache();
+                LARGE_INTEGER end{};
+                QueryPerformanceCounter(&end);
+                const auto elapsed = static_cast<std::uint64_t>(end.QuadPart - start.QuadPart);
+                const auto us = elapsed * 1000000ULL / counterFrequency;
+                std::lock_guard lock(owner.statusMutex_);
+                ++owner.tickCount_;
+                owner.totalTickUs_ += us;
+                owner.maxTickUs_ = std::max(owner.maxTickUs_, us);
+                if (us > 5000) ++owner.slowTicksOver5ms_;
+            }
+        } tick{*this, startTime};
         const auto now = GetTickCount64();
         if (!runner_ && adapter_.drawRestorePending()) adapter_.refreshSuppression();
         if (shutdownRequested_) {
@@ -767,6 +796,7 @@ void Dd1CoopRuntime::onGameThreadTick() noexcept {
         // Defer invalidation while saving or crunch worker is busy so edits are never discarded un-restored.
         const bool busy = saving() || !adapter_.atSafePoint();
         const bool playerChanged = !busy && runner_ && invalidateChangedPlayer();
+        bool worldChanged = playerChanged;
         batch_.clear();
         {
             std::lock_guard lock(commandMutex_);
@@ -872,6 +902,7 @@ void Dd1CoopRuntime::onGameThreadTick() noexcept {
                 std::int16_t pitch{};
                 if (adapter_.captureParty(baseline, voice, pitch)) {
                     awaitingWorld_ = false;
+                    worldChanged = true;
                     std::lock_guard lock(statusMutex_);
                     canonicalRentalIds_ = std::move(baseline.canonicalRentedPawnIds);
                 }
@@ -886,30 +917,59 @@ void Dd1CoopRuntime::onGameThreadTick() noexcept {
             adapter_.refreshSuppression();
             if (!runner_->isRunning()) stop(now);
             else {
-                const auto world = adapter_.worldStatus();
                 auto status = runner_->status();
                 if (status.state == SessionState::Active && !awaitingWorld_ && adapter_.atSafePoint()) {
-                    tickCombat(status.isHost, world.local, now);
-                    autoVoice(status, world.local, now);
-                    status = runner_->status();
+                    if (!status.isHost && adapter_.features().enemySyncEnabled) {
+                        const auto simTick = runner_->currentSimTick();
+                        if (simTick != lastEnemySimTick_ || !lastEnemySimTickMs_) {
+                            lastEnemySimTick_ = simTick;
+                            lastEnemySimTickMs_ = now;
+                        }
+                        const double frac = std::clamp(
+                            static_cast<double>(now >= lastEnemySimTickMs_ ? now - lastEnemySimTickMs_ : 0ULL) *
+                                30.0 / 1000.0,
+                            0.0, 0.999);
+                        adapter_.tickEnemyInterpolation(static_cast<double>(simTick) + frac);
+                    }
+                    const bool combat = adapter_.features().combatSyncEnabled && now >= nextCombatTickMs_;
+                    const bool voice = now >= nextAutoVoiceMs_;
+                    if (combat || voice) {
+                        const auto local = adapter_.sampleLocal({1, ActorKind::Arisen, 0});
+                        if (combat) {
+                            nextCombatTickMs_ = now + 100;
+                            tickCombat(status.isHost, local, now);
+                        }
+                        if (voice) {
+                            nextAutoVoiceMs_ = now + 250;
+                            autoVoice(status, local, now);
+                        }
+                        status = runner_->status();
+                    }
                 } else {
                     resetCombat();
                 }
                 std::lock_guard lock(statusMutex_);
+                worldChanged |= cached_.activeHumanCount != status.activeHumanCount ||
+                                cached_.spawnedPuppets != status.spawnedPuppets;
                 cached_ = std::move(status);
-                world_ = world;
             }
+        }
+        // Publish party transitions immediately, even inside the sampling interval.
+        if (worldChanged || now >= nextWorldMs_) {
+            nextWorldMs_ = now + 250;
+            // sampleLocal reuses the frame's runner/combat sample if present.
+            auto world = adapter_.worldStatus();
+            std::lock_guard lock(statusMutex_);
+            world_ = std::move(world);
         }
         if (!batch_.empty() || now >= nextStatusMs_) {
             nextStatusMs_ = now + 1000;
             // Publish live hires even in Solo. Skip the player replacement
             // tick, just as we do for party capture above.
             auto ids = playerChanged ? std::vector<std::uint32_t>{} : adapter_.canonicalRentalIds();
-            const auto world = runner_ ? Dd1CoopAdapter::WorldStatus{} : adapter_.worldStatus();
             {
                 std::lock_guard lock(statusMutex_);
                 canonicalRentalIds_ = std::move(ids);
-                if (!runner_) world_ = world;
             }
             if (enabled_) writeStatus();
         }
@@ -1025,6 +1085,8 @@ OverlaySnapshot Dd1CoopRuntime::overlaySnapshot() const {
     result.hostSpeaksIn3P = cached_.hostSpeaksIn3P;
     result.extraPuppetActive = world_.extraPuppetActive;
     result.extraPuppetName = world_.extraPuppetName;
+    result.localStageNo = world_.localStageNo;
+    result.remotePuppets = world_.remotePuppets;
     result.steamLobbyId = steamLobbyId_;
     result.launchConnectLobbyId = launchConnectLobbyId_;
     result.pendingInviteLobbyId = pendingInviteLobbyId_;
@@ -1076,6 +1138,20 @@ void Dd1CoopRuntime::writeStatus(bool testGates) {
         << ",\"extraPuppetPos\":[" << world_.extraPuppetPos.x << ',' << world_.extraPuppetPos.y
         << ',' << world_.extraPuppetPos.z << "],\"extraPuppetName\":";
     quote(out, world_.extraPuppetName);
+    out << ",\"maxTickUs\":" << maxTickUs_ << ",\"avgTickUs\":" << (tickCount_ ? totalTickUs_ / tickCount_ : 0)
+        << ",\"slowTicksOver5ms\":" << slowTicksOver5ms_
+        << ",\"localStageNo\":" << world_.localStageNo << ",\"remotePuppets\":[";
+    for (size_t i = 0; i < world_.remotePuppets.size(); ++i) {
+        const auto& puppet = world_.remotePuppets[i];
+        if (i) out << ',';
+        out << "{\"displayName\":";
+        quote(out, puppet.displayName);
+        out << ",\"bindingState\":\"" << bindings[static_cast<unsigned>(puppet.bindingState)]
+            << "\",\"stageNo\":" << puppet.stageNo << ",\"distanceMeters\":" << puppet.distanceMeters
+            << ",\"hp\":" << puppet.hp << ",\"maxHp\":" << puppet.maxHp
+            << ",\"downed\":" << puppet.downed << '}';
+    }
+    out << ']';
     out << ",\"subtitles\":[";
     for (size_t i = 0; i < subtitles.size(); ++i) {
         const auto& entry = subtitles[i];
@@ -1133,11 +1209,20 @@ void Dd1CoopRuntime::writeStatus(bool testGates) {
         << ",\"spawnedPuppets\":" << s.spawnedPuppets << ",\"packetsSent\":" << s.packetsSent
         << ",\"packetsReceived\":" << s.packetsReceived << ",\"packetsRetransmitted\":" << s.packetsRetransmitted
         << ",\"snapshotsSent\":" << s.snapshotsSent << ",\"snapshotsReceived\":" << s.snapshotsReceived
+        << ",\"profilesReceived\":" << s.profilesReceived << ",\"profilesRejected\":" << s.profilesRejected
+        << ",\"actorSnapshotsSent\":" << s.actorSnapshotsSent << ",\"actorSnapshotsReceived\":" << s.actorSnapshotsReceived
+        << ",\"snapshotsWithoutPuppet\":" << s.snapshotsWithoutPuppet
+        << ",\"snapshotsInvalidSample\":" << s.snapshotsInvalidSample
         << ",\"voiceGrantsApplied\":" << s.voiceGrantsApplied << ",\"rewardsApplied\":" << s.rewardsApplied
         << ",\"profilesApplied\":" << s.profilesApplied << ",\"enemySnapshotsSent\":" << s.enemySnapshotsSent
         << ",\"enemySnapshotsReceived\":" << s.enemySnapshotsReceived << ",\"hitsApplied\":" << s.hitsApplied
         << ",\"climbStatesApplied\":" << s.climbStatesApplied << ",\"lootDropsApplied\":" << s.lootDropsApplied
         << ",\"questsSynced\":" << s.questsSynced
+        << ",\"enemyDeathsApplied\":" << s.enemyDeathsApplied
+        << ",\"itemPickupsApplied\":" << s.itemPickupsApplied
+        << ",\"rewardDupsApplied\":" << s.rewardDupsApplied
+        << ",\"worldStatesApplied\":" << s.worldStatesApplied
+        << ",\"dialogueEventsApplied\":" << s.dialogueEventsApplied
         << ",\"rejectedSpoofs\":" << s.rejectedSpoofs << ",\"retiredLatePackets\":" << s.retiredLatePackets
         << ",\"errors\":[";
     bool comma = false;
@@ -1163,8 +1248,7 @@ void Dd1CoopRuntime::writeStatus(bool testGates) {
     CloseHandle(file);
     if (ok && written == bytes.size()) {
         for (unsigned retry = 0; ; ++retry) {
-            if (MoveFileExW(tempPath_.c_str(), statusPath_.c_str(),
-                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return;
+            if (MoveFileExW(tempPath_.c_str(), statusPath_.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
             error = GetLastError();
             if (retry == 5 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION)) break;
             Sleep(2);

@@ -87,6 +87,23 @@ public:
     // Commit quest stage after applying (deduplicates eventId).
     void markQuestEventApplied(EventId eventId, uint32_t questId, uint32_t newStage);
 
+    // Idempotent item pickup duplication keyed by (originPlayerId, eventId).
+    // When nowMs > 0 and msg.sourceType == 2 (TreasureBox), also enforces a session-wide
+    // 15-second dedup window keyed by (itemId, count) to prevent double-multiplying shared chests.
+    static constexpr uint64_t kChestDedupWindowMs = 15000;
+    bool reserveItemPickupDup(const ItemPickupDupMsg& msg, uint64_t nowMs = 0);
+    bool commitItemPickupDup(PlayerId originPlayerId, EventId eventId, uint64_t nowMs = 0);
+    bool abortItemPickupDup(PlayerId originPlayerId, EventId eventId);
+    bool isChestInDedupWindow(int32_t itemId, int32_t count, uint64_t nowMs) const noexcept;
+    bool tryClaimChestWindow(int32_t itemId, int32_t count, uint64_t nowMs);
+    void clearChestDedupWindow() noexcept;
+
+    // Idempotent reward duplication (0=Gold, 1=NonKillXp) keyed by (originPlayerId, eventId), capped.
+    std::optional<RewardDupMsg> reserveRewardDup(const RewardDupMsg& msg);
+    bool commitRewardDup(PlayerId originPlayerId, EventId eventId);
+    bool abortRewardDup(PlayerId originPlayerId, EventId eventId);
+    void clearPlayerDupHistory(PlayerId originPlayerId);
+
     uint64_t totalArisenXp() const noexcept { return totalArisenXp_; }
     uint64_t totalPawnXp() const noexcept { return totalPawnXp_; }
     uint64_t totalArisenDcp() const noexcept { return totalArisenDcp_; }
@@ -102,14 +119,59 @@ private:
     };
     bool recordEventId(EventHistory& history, EventId id);
 
+    struct OriginEventKey {
+        PlayerId originPlayerId{kInvalidPlayerId};
+        EventId eventId{0};
+        bool operator==(const OriginEventKey&) const noexcept = default;
+    };
+    struct OriginEventKeyHash {
+        size_t operator()(const OriginEventKey& k) const noexcept {
+            const uint64_t h1 = std::hash<PlayerId>{}(k.originPlayerId);
+            const uint64_t h2 = std::hash<EventId>{}(k.eventId);
+            return static_cast<size_t>(h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2)));
+        }
+    };
+    struct OriginEventHistory {
+        std::unordered_set<OriginEventKey, OriginEventKeyHash> seen;
+        std::deque<OriginEventKey> order;
+    };
+    bool recordOriginEventKey(OriginEventHistory& history, OriginEventKey key);
+
+    struct ChestDedupKey {
+        int32_t itemId{0};
+        int32_t count{0};
+        bool operator==(const ChestDedupKey&) const noexcept = default;
+    };
+    struct ChestDedupKeyHash {
+        size_t operator()(const ChestDedupKey& k) const noexcept {
+            const uint64_t packed = (static_cast<uint64_t>(static_cast<uint32_t>(k.itemId)) << 32) |
+                                    static_cast<uint32_t>(k.count);
+            return std::hash<uint64_t>{}(packed);
+        }
+    };
+    struct PendingItemPickup {
+        int32_t itemId{0};
+        int32_t count{0};
+        uint8_t sourceType{0};
+        uint64_t nowMs{0};
+    };
+    static constexpr size_t kMaxChestWindowEntries = 256;
+    void pruneExpiredChests(uint64_t nowMs);
+
     uint64_t sessionSeed_{0};
     size_t maxDedupHistory_{4096};
     RewardCaps caps_{};
     EventHistory kills_;
     EventHistory loot_;
     EventHistory quests_;
+    OriginEventHistory itemPickups_;
+    OriginEventHistory rewardDups_;
     std::unordered_map<EventId, LocalRewardGrant> pendingKills_;
     std::unordered_set<EventId> pendingLoot_;
+    std::unordered_map<OriginEventKey, PendingItemPickup, OriginEventKeyHash> pendingItemPickups_;
+    std::unordered_set<ChestDedupKey, ChestDedupKeyHash> pendingChests_;
+    std::unordered_map<ChestDedupKey, uint64_t, ChestDedupKeyHash> recentChests_;
+    std::unordered_map<OriginEventKey, RewardDupMsg, OriginEventKeyHash> pendingRewardDups_;
 
     uint64_t totalArisenXp_{0};
     uint64_t totalPawnXp_{0};

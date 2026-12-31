@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dd1_adapter.hpp"
+#include "dd1_overlay.hpp"
 #include "ddcoop/platform/coop_config.hpp"
 #include "ddcoop/platform/steam_legacy.hpp"
 #include "ddcoop/platform/udp_loopback.hpp"
@@ -15,16 +16,6 @@
 #include <unordered_map>
 
 namespace dd1 {
-struct OverlaySnapshot {
-    bool testHarnessMode{}, backupVerifiedReal{}, guardActive{}, faulted{};
-    bool hostSpeaksIn3P{}, audioVoiceEnabled{}, extraPuppetActive{};
-    std::uint64_t steamLobbyId{}, launchConnectLobbyId{}, pendingInviteLobbyId{};
-    unsigned steamMembersCount{}, activeHumanCount{};
-    std::array<const char*, ddcoop::kMaxPartySize> slotRoles{"Empty", "Empty", "Empty", "Empty"};
-    std::string state{"Solo"}, transportMode{"none"}, steamState{"idle"}, mainPawnMode{"Live AI"}, extraPuppetName, message;
-    std::vector<ddcoop::VoiceSubtitleEntry> subtitles;
-};
-
 class Dd1CoopRuntime final {
 public:
     Dd1CoopRuntime(Dd1CoopAdapter&, const Log&, const std::filesystem::path& directory);
@@ -94,7 +85,11 @@ private:
     std::unique_ptr<ddcoop::platform::SteamLegacyTransport> steamTransport_;
     std::optional<SessionCommand> pendingStart_;
     std::uint64_t nextBindMs_{}, nextWarningMs_{}, nextCombatMs_{};
+    std::uint64_t nextCombatTickMs_{}, nextAutoVoiceMs_{}, nextWorldMs_{};
+    std::uint64_t tickCount_{}, totalTickUs_{}, maxTickUs_{}, slowTicksOver5ms_{};
     std::uint64_t nextActionMs_{}, nextClimbMs_{};
+    ddcoop::SimTick lastEnemySimTick_{};
+    std::uint64_t lastEnemySimTickMs_{};
     std::uint32_t lastLocalMotionId_{};
     bool pendingAction_{}, climbingActive_{};
     ddcoop::NetId lastClimbTarget_{};

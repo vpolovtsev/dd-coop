@@ -31,6 +31,22 @@ bool expectType(BinaryReader& r, MessageType expected) noexcept {
     return true;
 }
 
+void writeMotionSample(BinaryWriter& w, const MotionSample& m) {
+    w.writeU32(m.bankId);
+    w.writeU32(m.motionId);
+    w.writeF32(m.frame);
+    w.writeF32(m.speed);
+    w.writeU8(m.flags);
+}
+
+bool readMotionSample(BinaryReader& r, MotionSample& m) noexcept {
+    return r.readU32(m.bankId) &&
+           r.readU32(m.motionId) &&
+           r.readF32(m.frame) &&
+           r.readF32(m.speed) &&
+           r.readU8(m.flags);
+}
+
 void writeBuildId(BinaryWriter& w, const GameBuildId& b) {
     w.writeU8(static_cast<uint8_t>(b.game));
     w.writeBytes(std::span<const uint8_t>(b.exeSha256).size() == 32
@@ -173,6 +189,7 @@ void encodeMessage(BinaryWriter& w, const CharacterProfileMsg& m) {
     for (uint32_t id : m.skillIds) w.writeU32(id);
     w.writeU32(static_cast<uint32_t>(m.appearanceBlob.size()));
     w.writeBytes(m.appearanceBlob);
+    w.writeU32(m.revision);
 }
 
 bool decodeMessage(BinaryReader& r, CharacterProfileMsg& m) {
@@ -210,7 +227,7 @@ bool decodeMessage(BinaryReader& r, CharacterProfileMsg& m) {
         r.fail(CodecError::LengthMismatch);
         return false;
     }
-    return r.readBytes(blobSize, m.appearanceBlob);
+    return r.readBytes(blobSize, m.appearanceBlob) && r.readU32(m.revision);
 }
 
 void encodeMessage(BinaryWriter& w, const PawnVoiceProfileMsg& m) {
@@ -412,6 +429,11 @@ void encodeMessage(BinaryWriter& w, const ActorSnapshotMsg& m) {
     w.writeF32(m.stamina);
     w.writeF32(m.maxStamina);
     w.writeU8(m.flags);
+    writeMotionSample(w, m.fullBody);
+    writeMotionSample(w, m.upperBody);
+    w.writeU16(m.vocationId);
+    w.writeU16(m.motionSeq);
+    w.writeU32(m.areaId);
 }
 
 bool decodeMessage(BinaryReader& r, ActorSnapshotMsg& m) {
@@ -428,7 +450,12 @@ bool decodeMessage(BinaryReader& r, ActorSnapshotMsg& m) {
            r.readF32(m.maxHp) &&
            r.readF32(m.stamina) &&
            r.readF32(m.maxStamina) &&
-           r.readU8(m.flags);
+           r.readU8(m.flags) &&
+           readMotionSample(r, m.fullBody) &&
+           readMotionSample(r, m.upperBody) &&
+           r.readU16(m.vocationId) &&
+           r.readU16(m.motionSeq) &&
+           r.readU32(m.areaId);
 }
 
 void encodeMessage(BinaryWriter& w, const ActionEventMsg& m) {
@@ -480,6 +507,7 @@ void encodeMessage(BinaryWriter& w, const EnemySnapshotMsg& m) {
     w.writeF32(m.hp);
     w.writeF32(m.maxHp);
     w.writeU8(m.flags);
+    writeMotionSample(w, m.fullBody);
 }
 
 bool decodeMessage(BinaryReader& r, EnemySnapshotMsg& m) {
@@ -494,7 +522,8 @@ bool decodeMessage(BinaryReader& r, EnemySnapshotMsg& m) {
            r.readU32(m.activeActionId) &&
            r.readF32(m.hp) &&
            r.readF32(m.maxHp) &&
-           r.readU8(m.flags);
+           r.readU8(m.flags) &&
+           readMotionSample(r, m.fullBody);
 }
 
 void encodeMessage(BinaryWriter& w, const HitIntentMsg& m) {
@@ -598,6 +627,117 @@ bool decodeMessage(BinaryReader& r, QuestSyncEventMsg& m) {
         return false;
     }
     if (m.eventKind > 3u) {
+        r.fail(CodecError::InvalidEnum);
+        return false;
+    }
+    return true;
+}
+
+void encodeMessage(BinaryWriter& w, const WorldStateSyncMsg& m) {
+    writeType(w, MessageType::WorldStateSync);
+    w.writeU32(m.revision);
+    w.writeI32(m.day);
+    w.writeI32(m.hour);
+    w.writeI32(m.minute);
+    w.writeU32(m.weather);
+    w.writeVec3(m.hostPos);
+    w.writeQuat(m.hostRot);
+    w.writeU32(m.areaId);
+    w.writeU8(m.flags);
+}
+
+bool decodeMessage(BinaryReader& r, WorldStateSyncMsg& m) {
+    return expectType(r, MessageType::WorldStateSync) &&
+           r.readU32(m.revision) &&
+           r.readI32(m.day) &&
+           r.readI32(m.hour) &&
+           r.readI32(m.minute) &&
+           r.readU32(m.weather) &&
+           r.readVec3(m.hostPos) &&
+           r.readQuat(m.hostRot) &&
+           r.readU32(m.areaId) &&
+           r.readU8(m.flags);
+}
+
+void encodeMessage(BinaryWriter& w, const DialogueEventMsg& m) {
+    writeType(w, MessageType::DialogueEvent);
+    w.writeU64(m.eventId);
+    w.writeU32(m.conversationId);
+    w.writeU8(m.kind);
+    w.writeU32(m.talkEventId);
+    w.writeU32(m.speakerCharaId);
+    w.writeBytes(std::as_bytes(std::span<const uint8_t>(m.messageGuid)));
+    w.writeU32(m.voiceTriggerId);
+    writeBoundedString(w, m.speakerName, 64);
+    writeBoundedString(w, m.text, 512);
+    w.writeU32(m.durationMs);
+}
+
+bool decodeMessage(BinaryReader& r, DialogueEventMsg& m) {
+    if (!expectType(r, MessageType::DialogueEvent) ||
+        !r.readU64(m.eventId) ||
+        !r.readU32(m.conversationId) ||
+        !r.readU8(m.kind) ||
+        !r.readU32(m.talkEventId) ||
+        !r.readU32(m.speakerCharaId) ||
+        !r.readBytes(std::as_writable_bytes(std::span<uint8_t>(m.messageGuid))) ||
+        !r.readU32(m.voiceTriggerId) ||
+        !r.readString(m.speakerName, 64) ||
+        !r.readString(m.text, 512) ||
+        !r.readU32(m.durationMs)) {
+        return false;
+    }
+    if (m.kind > 1u) {
+        r.fail(CodecError::InvalidEnum);
+        return false;
+    }
+    return true;
+}
+
+void encodeMessage(BinaryWriter& w, const ItemPickupDupMsg& m) {
+    writeType(w, MessageType::ItemPickupDup);
+    w.writeU64(m.eventId);
+    w.writeU32(m.originPlayerId);
+    w.writeI32(m.itemId);
+    w.writeI32(m.count);
+    w.writeU8(m.sourceType);
+}
+
+bool decodeMessage(BinaryReader& r, ItemPickupDupMsg& m) {
+    if (!expectType(r, MessageType::ItemPickupDup) ||
+        !r.readU64(m.eventId) ||
+        !r.readU32(m.originPlayerId) ||
+        !r.readI32(m.itemId) ||
+        !r.readI32(m.count) ||
+        !r.readU8(m.sourceType)) {
+        return false;
+    }
+    if (m.count < 1 || m.count > 99 || m.sourceType > 4u) {
+        r.fail(CodecError::InvalidEnum);
+        return false;
+    }
+    return true;
+}
+
+void encodeMessage(BinaryWriter& w, const RewardDupMsg& m) {
+    writeType(w, MessageType::RewardDup);
+    w.writeU64(m.eventId);
+    w.writeU32(m.originPlayerId);
+    w.writeU8(m.kind);
+    w.writeU32(m.amount);
+    w.writeU32(m.secondaryAmount);
+}
+
+bool decodeMessage(BinaryReader& r, RewardDupMsg& m) {
+    if (!expectType(r, MessageType::RewardDup) ||
+        !r.readU64(m.eventId) ||
+        !r.readU32(m.originPlayerId) ||
+        !r.readU8(m.kind) ||
+        !r.readU32(m.amount) ||
+        !r.readU32(m.secondaryAmount)) {
+        return false;
+    }
+    if (m.kind > 1u) {
         r.fail(CodecError::InvalidEnum);
         return false;
     }
@@ -735,6 +875,8 @@ bool IngressValidator::validateSender(PeerId sender, bool senderIsHost, MessageT
         return ownsClaim;
     case MessageType::CharacterProfile:
     case MessageType::PawnVoiceProfile:
+    case MessageType::ItemPickupDup:
+    case MessageType::RewardDup:
         return senderIsHost ? claimedPlayerId != kInvalidPlayerId : ownsClaim;
     case MessageType::Welcome:
     case MessageType::Pong:
@@ -748,6 +890,8 @@ bool IngressValidator::validateSender(PeerId sender, bool senderIsHost, MessageT
     case MessageType::EnemyKilled:
     case MessageType::InstancedLootDrop:
     case MessageType::QuestSyncEvent:
+    case MessageType::WorldStateSync:
+    case MessageType::DialogueEvent:
     case MessageType::VoiceGrant:
         return senderIsHost;
     case MessageType::ActorSnapshot:

@@ -154,6 +154,9 @@ void Runtime::leave(bool notify) {
     if (notify) events.push_back({LobbyEventType::Left, lobby, local});
     lobby = 0;
     pinnedHost_ = 0;
+    cachedMembers_.clear();
+    membersCacheDirty_ = true;
+    membersRefreshedAt_ = {};
     usingMessages = messages != nullptr;
     fallbackReason = FallbackReason::None;
     relayDegraded_ = false;
@@ -229,6 +232,7 @@ void Runtime::finish(const Signal& item) {
         leave(false);
         return;
     }
+    membersCacheDirty_ = true;
     events.push_back({creating ? LobbyEventType::Created : LobbyEventType::Joined, lobby, local});
 }
 
@@ -251,6 +255,7 @@ void Runtime::drain() {
             break;
         case LobbyChatUpdate::id:
             if (!lobby || item.lobby != lobby || !item.peer) break;
+            membersCacheDirty_ = true;
             if (item.status & 0x1e) { // left, disconnected, kicked or banned
                 if (sessions.contains(item.peer)) close(item.peer);
                 if (item.peer != local || item.peer == pinnedHost_)

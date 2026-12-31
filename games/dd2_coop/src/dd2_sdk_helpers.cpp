@@ -1,5 +1,6 @@
 #include "dd2_sdk_helpers.hpp"
 #include "tdb_probe.hpp"
+#include "dd2_gameplay_hooks.hpp"
 
 #include <windows.h>
 
@@ -21,11 +22,11 @@ thread_local Object enemyArray{};
 thread_local std::vector<Object> enemySlots;
 thread_local std::vector<Object> liveSlots;
 thread_local uint64_t frameMs{};
-struct MotionSample {
+struct VelocityHistory {
     Vec3 position{}, velocity{};
     uint64_t ms{};
 };
-thread_local std::unordered_map<uintptr_t, MotionSample> motionHistory;
+thread_local std::unordered_map<uintptr_t, VelocityHistory> motionHistory;
 
 const REFrameworkSDKData& api() {
     return *reframework::API::get()->sdk();
@@ -48,14 +49,15 @@ bool matches(Method method, Type owner, std::string_view signature, std::string_
     if (!name || signature.substr(0, signature.find('(')) != name ||
         fullName(m->get_return_type(method)) != result) return false;
 
+    constexpr unsigned kMaxMethodParameters = 32;
     const auto count = m->get_num_params(method);
-    REFrameworkMethodParameter params[4]{};
+    REFrameworkMethodParameter params[kMaxMethodParameters]{};
+    unsigned char modifiers[kMaxMethodParameters]{};
     unsigned written{};
     if (count > std::size(params)) return false;
     if (count) {
         if (m->get_params(method, params, sizeof(params), &written) != REFRAMEWORK_ERROR_NONE ||
             written != count) return false;
-        unsigned char modifiers[4]{};
         if (m->get_param_modifiers &&
             (m->get_param_modifiers(method, modifiers, sizeof(modifiers), &written) != REFRAMEWORK_ERROR_NONE ||
              written != count || std::ranges::any_of(modifiers, [](auto v) { return v != 0; }))) return false;
@@ -102,7 +104,15 @@ struct TransformMethods {
     bool universal{};
 };
 TransformMethods transform;
-std::unordered_map<uintptr_t, uint64_t> lastWarpMs;
+std::unordered_map<uint32_t, uint64_t> lastWarpMs;
+
+void* slot(uint32_t v) { return reinterpret_cast<void*>(static_cast<uintptr_t>(v)); }
+void* scalar(float v) { return slot(std::bit_cast<uint32_t>(v)); }
+
+bool call(Object obj, const char* owner, const char* signature, std::span<void*> args = {}) {
+    reframework::InvokeRet ignored{};
+    return invokeMethod(findMethod(owner, signature, "System.Void"), obj, ignored, args);
+}
 uint64_t warpCount{};
 
 constexpr auto kFlow = "app.MainFlowManager";
@@ -118,17 +128,14 @@ struct GameMethods {
     Method originalMaxHp{}, reducedMaxHp{}, originalHpRatio{}, hit{}, staminaManager{};
     Method hitHp{}, currentHp{}, stamina{}, currentStamina{};
     Method hp{}, step{}, characterId{}, savedParty{}, count{}, item{};
-    Method weaponJob{}, rightWeapon{}, leftWeapon{}, physique{}, rightAppearance{}, leftAppearance{};
+    Method weaponJob{}, rightWeapon{}, leftWeapon{};
     Method allEnemies{}, isDead{}, setHp{};
-    Method characterExp{}, addExp{}, expNotice{}, goldNotice{}, itemNotice{};
-    Method getItem{}, itemData{}, getEnable{}, dropWarning{}, editLimited{};
+    Method addExp{}, expNotice{}, goldNotice{}, itemNotice{};
+    Method getItem{}, itemData{}, getEnable{};
     Method pawnWarp{}, moveTarget{}, currentTargetMovePos{}, activeOrder{}, setActiveOrder{}, updateActiveOrder{};
     std::optional<uint32_t> comeOrder;
-    Method motion{}, layer{}, motionId{}, bankId{}, setMotion{}, climb{}, climbOrStand{}, comeback{};
+    Method motion{}, layer{}, motionId{}, bankId{}, layerCount{}, banks{}, frame{}, speed{}, endFrame{}, change{}, setFrame{}, setSpeed{}, climb{}, climbOrStand{}, comeback{};
     Method activeQuests{}, questResult{}, clearCount{}, questCount{}, questItem{};
-    std::vector<int32_t> commonItems;
-    uint64_t nextItemScanMs{};
-    unsigned itemScanAttempts{};
     Method playing{}, inGame{}, title{}, flowPhase{}, titleEnvComplete{};
     Method uiTitleUpdate{}, uiTitleLatest{}, uiTitleSetFlow{};
     Method autosave{}, checkSaveValid{}, isSlotManual{}, online{};
@@ -152,7 +159,7 @@ bool finite(Vec3 v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
-std::optional<float> readNonNeg(Method method, Object self) {
+std::optional<float> readFloat(Method method, Object self) {
     if (!self || !method) return std::nullopt;
     const auto* m = api().method;
     if (!onUpdate() || !api().functions->get_vm_context || !m->get_function ||
@@ -171,7 +178,13 @@ std::optional<float> readNonNeg(Method method, Object self) {
         // The SDK does not expose the prior reference count required for cleanup.
         return std::nullopt;
     }
-    if (std::isfinite(value) && value >= 0.0f) return value;
+    if (std::isfinite(value)) return value;
+    return std::nullopt;
+}
+
+std::optional<float> readNonNeg(Method method, Object self) {
+    const auto value = readFloat(method, self);
+    if (value && *value >= 0.0f) return value;
     return std::nullopt;
 }
 
@@ -228,6 +241,18 @@ static Method declaredMethod(Type owner, const char* signature, const char* resu
 
 Method findMethod(const char* type, const char* signature, const char* result) {
     return declaredMethod(findType(type), signature, result);
+}
+
+Method findStaticMethod(const char* type, const char* signature, const char* result) {
+    const auto owner = findType(type);
+    if (!owner) return nullptr;
+    using Key = std::tuple<Type, std::string, std::string>;
+    static std::map<Key, Method, std::less<>> cache;
+    const auto key = std::tuple{owner, std::string_view(signature), std::string_view(result)};
+    if (const auto it = cache.find(key); it != cache.end()) return it->second;
+    auto method = resolve(owner, signature, result, true);
+    cache.emplace(Key{owner, signature, result}, method);
+    return method;
 }
 
 Method findInheritedMethod(const char* type, const char* signature, const char* result) {
@@ -347,9 +372,20 @@ void verifyTransformMethods() {
     game.currentStamina = findInheritedMethod("app.StaminaManager", "get_MaxValue()", "System.Single");
     game.step = check("app.Character", "get_LocomotionStep()", "app.LocomotionAction.EnumStep");
     if (!enum32("app.LocomotionAction.EnumStep")) game.step = nullptr;
-    game.setMotion = check("app.Character", "setMotion(System.UInt32)", "System.Boolean");
+    constexpr auto layerType = "via.motion.TreeLayer";
+    game.layerCount = check("via.motion.Motion", "getLayerCount()", "System.UInt32");
+    game.banks = check("via.motion.Motion", "get_MotionBankIDTbl()", "System.UInt32[]");
+    game.frame = check(layerType, "get_Frame()", "System.Single");
+    game.speed = check(layerType, "get_Speed()", "System.Single");
+    game.endFrame = check(layerType, "get_EndFrame()", "System.Single");
+    game.change = check(layerType, "changeMotion(System.UInt32,System.UInt32,System.Single)", "System.Void");
+    check(layerType, "changeMotion(System.UInt32,System.UInt32,System.Single,System.Single,via.motion.InterpolationMode,via.motion.InterpolationCurve)", "System.Void");
+    game.setFrame = check(layerType, "set_Frame(System.Single)", "System.Void");
+    game.setSpeed = check(layerType, "set_Speed(System.Single)", "System.Void");
+    check("app.ActionManager", "clear(System.UInt32)", "System.Void");
+    check("app.LocomotionController", "set_DiscreteSpeedType(app.LocomotionSpeedTypeEnum)", "System.Void");
     game.motion = check("app.Character", "get_Motion()", "via.motion.Motion");
-    game.layer = check("via.motion.Motion", "getLayer(System.Int32)", "via.motion.TreeLayer");
+    game.layer = check("via.motion.Motion", "getLayer(System.UInt32)", "via.motion.TreeLayer");
     game.motionId = check("via.motion.TreeLayer", "get_MotionID()", "System.UInt32");
     game.bankId = check("via.motion.TreeLayer", "get_MotionBankID()", "System.UInt32");
     game.climb = check("app.Character", "get_IsClimbOnCharacter()", "System.Boolean");
@@ -387,11 +423,6 @@ void verifyTransformMethods() {
     if (enum32("app.WeaponID")) {
         game.rightWeapon = check("app.Character", "get_RightWeaponID()", "app.WeaponID");
         game.leftWeapon = check("app.Character", "get_LeftWeaponID()", "app.WeaponID");
-        game.rightAppearance = check("app.Character", "get_AppearanceRightWeaponID()", "app.WeaponID");
-        game.leftAppearance = check("app.Character", "get_AppearanceLeftWeaponID()", "app.WeaponID");
-    }
-    if (enum32("app.Character.PhysiqueEnum")) {
-        game.physique = check("app.Character", "get_Physiqu()", "app.Character.PhysiqueEnum");
     }
     game.allEnemies = check(kEnemyManager, "getAllEnemies()", "app.Ch200000[]");
     game.isDead = check("app.Character", "get_IsDead()", "System.Boolean");
@@ -399,16 +430,11 @@ void verifyTransformMethods() {
     game.addExp = check("app.ExpDispenser", "addExpAndJobPoint(app.CharacterID,System.Int32,System.Int32)",
                         "System.Void", true);
     game.expNotice = check("app.GuiManager", "addExpNotice(System.Int32,System.Int32)", "System.Void");
-    game.characterExp = check("app.CharacterManager", "getCharacterExp(app.Character)", "System.Int32");
     game.goldNotice = check("app.GuiManager", "addGetGoldNotice(System.Int32)", "System.Void");
     game.itemNotice = check("app.GuiManager", "addGetItemNotice(System.Int32,System.Int32)", "System.Void");
     game.getItem = check(kItems, "getItem(System.Int32,System.Int32,app.Character)", "System.Void");
     game.itemData = check(kItems, "getItemData(System.Int32)", "app.ItemCommonParam");
     game.getEnable = check(kItems, "isGetEnable(System.Int32,System.Int32,app.CharacterID)", "System.Boolean");
-    if (enum32("app.ItemIDEnum")) {
-        game.dropWarning = check(kItems, "isDropWarningItem(app.ItemIDEnum)", "System.Boolean");
-        game.editLimited = check(kItems, "isEditLimitedEquipItem(app.ItemIDEnum)", "System.Boolean");
-    }
     game.activeQuests = check(kQuest, "getActiveQuestIDList()", kQuestIds);
     game.questResult = check(kQuest, "getQuestResultNo(app.QuestDefine.ID)", "System.Int32");
     game.clearCount = check(kQuest, "getClearRecordCount(app.QuestDefine.ID)", "System.Int32");
@@ -515,33 +541,298 @@ Object manualPlayer() {
                      "get_ManualPlayer()", "app.Character");
 }
 
-CharacterProfileMsg captureProfile(Object character, ActorKind kind) {
-    const auto id = characterId(character);
-    if (!id) return {};
-    const auto sample = sampleTransform(character);
-    if (!(sample.flags & 1)) return {};
-    CharacterProfileMsg profile;
-    profile.kind = kind;
-    const auto job = read<uint32_t>(game.weaponJob, character);
-    if (job && *job <= UINT16_MAX) profile.vocationId = static_cast<uint16_t>(*job);
-    // Fixed right/left slots let an unequip replace a previously populated profile.
+namespace {
+constexpr auto kMeta = "app.CharacterEditDefine.MetaData";
+constexpr auto kSwapper = "app.PartSwapper";
+constexpr auto kVisor = "app.CharacterEditDefine.VisorSwitch";
+constexpr auto kPersonal = "app.PlayerPersonalDataContext";
+constexpr auto kHuman = "app.Human";
+
+std::string managedString(Object value) {
+    if (!instanceOf(value, findType("System.String"))) return {};
+    const auto bytes = api().managed_object->get_size(value);
+    if (bytes < 0x14) return {};
+    const auto raw = reinterpret_cast<const std::byte*>(value);
+    int len{};
+    std::memcpy(&len, raw + 0x10, sizeof(len));
+    len = std::clamp(len, 0, 128);
+    if (!len || 0x14 + sizeof(wchar_t) * len > bytes) return {};
+    char utf8[512]{};
+    const int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, reinterpret_cast<const wchar_t*>(raw + 0x14),
+                                      len, utf8, sizeof(utf8), nullptr, nullptr);
+    return std::string(utf8, static_cast<size_t>(n));
+}
+
+std::vector<REFrameworkFieldHandle> fieldsOf(Type type) {
+    if (!type) return {};
+    const auto* types = api().type_definition;
+    const auto count = types->get_num_fields(type);
+    if (!count || count > 65536) return {};
+    std::vector<REFrameworkFieldHandle> fields(count);
+    unsigned written{};
+    if (types->get_fields(type, fields.data(), static_cast<unsigned>(count * sizeof(fields[0])), &written) !=
+        REFRAMEWORK_ERROR_NONE || count != written) return {};
+    return fields;
+}
+
+Object objectField(Object obj, REFrameworkFieldHandle field) {
+    const auto* f = api().field;
+    if (!field || f->is_static(field) != (obj == nullptr) ||
+        (obj && !instanceOf(obj, f->get_declaring_type(field)))) return nullptr;
+    const auto type = f->get_type(field);
+    if (!type || api().type_definition->is_valuetype(type)) return nullptr;
+    const auto data = f->get_data_raw(field, obj, false);
+    Object result{};
+    if (data) std::memcpy(&result, data, sizeof(result));
+    return instanceOf(result, type) ? result : nullptr;
+}
+
+Object personalContext(Object holder) {
+    const auto* types = api().type_definition;
+    const auto personal = findType(kPersonal);
+    if (!holder || !personal || !types->get_runtime_type) return nullptr;
+    void* args[]{types->get_runtime_type(personal)};
+    if (!args[0]) return nullptr;
+    // getContext<!!0> is open generic. Query the already constructed dictionaries by runtime Type.
+    for (auto name : {"RestoredContexts", "Contexts"}) {
+        const auto field = types->find_field(findType("app.ContextHolder"), name);
+        const auto dict = objectField(holder, field);
+        if (!dict) continue;
+        const auto type = api().field->get_type(field);
+        if (!read<uint8_t>(declaredMethod(type, "ContainsKey(System.Type)", "System.Boolean"), dict, args).value_or(0))
+            continue;
+        const auto result = name[0] == 'R' ? "app.Context" : "app.ContextHolder.ContextInfoBase";
+        const auto value = read<Object>(declaredMethod(type, "get_Item(System.Type)", result), dict, args).value_or(nullptr);
+        if (instanceOf(value, personal)) return value;
+        if (!instanceOf(value, findType(result))) continue;
+        for (auto t = api().managed_object->get_type_definition(value); t; t = types->get_parent_type(t)) {
+            for (auto f : fieldsOf(t)) {
+                const auto ft = api().field->get_type(f);
+                if (ft != personal && ft != findType("app.Context") && ft != findType("System.Object")) continue;
+                if (const auto context = objectField(value, f); instanceOf(context, personal)) return context;
+            }
+        }
+    }
+    return nullptr;
+}
+
+uint16_t vocation(Object character) {
+    const auto human = getObject(character, "app.Character", "get_Human()", kHuman);
+    const auto context = getObject(human, kHuman, "get_JobContext()", "app.JobContext");
+    auto job = read<uint32_t>(findMethod("app.JobContext", "get_Job()", "app.Character.JobEnum"), context);
+    if (!job || !*job) job = read<uint32_t>(game.weaponJob, character);
+    return job && *job <= UINT16_MAX ? static_cast<uint16_t>(*job) : 0;
+}
+
+struct AppearanceBlob {
+    char tag[4]{'D', 'D', '2', 'M'};
+    uint32_t version{1};
+    VisualState visual{};
+};
+static_assert(sizeof(AppearanceBlob) == 184 && std::is_trivially_copyable_v<AppearanceBlob>);
+
+bool metaLayout() {
+    static const bool valid = [] {
+        const auto type = findType(kMeta);
+        const auto visor = findType(kVisor);
+        const auto* t = api().type_definition;
+        if (!type || !visor || t->get_size(type) != 184 || t->is_valuetype(type) ||
+            t->get_valuetype_size(visor) != 1) return false;
+        unsigned next = 0x10;
+        for (auto f : fieldsOf(type)) {
+            if (api().field->is_static(f)) continue;
+            const auto ft = api().field->get_type(f);
+            if (!ft || api().field->get_offset_from_base(f) != next ||
+                t->get_valuetype_size(ft) != (next == 0x10 ? 8u : 4u)) return false;
+            next += next == 0x10 ? 8 : 4;
+        }
+        return next == 0xb8;
+    }();
+    return valid;
+}
+
+// IDs in a received blob are untrusted. Resolve enum literals on the local build before
+// asking the renderer to load anything, including hashed weapon IDs with the high bit set.
+bool knownEnum(Type type, uint32_t value) {
+    if (!type || !api().type_definition->is_enum(type)) return false;
+    const auto size = api().type_definition->get_valuetype_size(type);
+    if (!size || size > sizeof(value)) return false;
+    static std::map<Type, std::vector<uint32_t>> literals;
+    auto [it, inserted] = literals.try_emplace(type);
+    if (inserted) {
+        const auto* fields = api().field;
+        for (auto f : fieldsOf(type)) {
+            if (!fields->is_static(f) || !fields->is_literal(f) || fields->get_type(f) != type) continue;
+            const void* raw = fields->get_init_data(f);
+            if (!raw) raw = fields->get_data_raw(f, nullptr, false);
+            if (!raw) continue;
+            uint32_t id{};
+            std::memcpy(&id, raw, size);
+            it->second.push_back(id);
+        }
+        std::ranges::sort(it->second);
+    }
+    return std::ranges::binary_search(it->second, value);
+}
+
+bool validVisual(const VisualState& visual) {
+    if (!metaLayout() || !knownEnum(findType(kVisor), visual.visor) ||
+        !knownEnum(findType("app.WeaponID"), visual.right) ||
+        !knownEnum(findType("app.WeaponID"), visual.left)) return false;
+    const auto* fields = api().field;
+    for (auto f : fieldsOf(findType(kMeta))) {
+        if (fields->is_static(f)) continue;
+        const auto offset = fields->get_offset_from_base(f);
+        if (offset == 0x10) continue;
+        const auto type = fields->get_type(f);
+        if (!knownEnum(type, visual.styles[(offset - 0x18) / 4])) return false;
+    }
+    return true;
+}
+
+std::optional<VisualState> readVisual(Object character) {
+    const auto swapper = getObject(character, "app.Character", "get_HumanPartSwapper()", kSwapper);
+    const auto meta = getObject(swapper, kSwapper, "get_Meta()", kMeta);
+    const auto visor = read<uint8_t>(findMethod(kSwapper, "get_VisorSwitch()", kVisor), swapper);
     const auto right = read<uint32_t>(game.rightWeapon, character);
     const auto left = read<uint32_t>(game.leftWeapon, character);
-    if (right && left) profile.equipIds = {*right, *left};
-    struct Metadata {
-        char tag[4];
-        uint32_t charaId;
-        float maxHp, hp;
-        uint32_t physique, rightAppearance, leftAppearance;
+    const auto id = characterId(character);
+    if (!meta || !metaLayout() || api().managed_object->get_size(meta) < 184 ||
+        !id || !right || !left || !visor) return std::nullopt;
+    VisualState result{{}, *visor, *right, *left, *id};
+    std::memcpy(result.styles.data(), reinterpret_cast<const std::byte*>(meta) + 0x18, sizeof(result.styles));
+    return result;
+}
+
+using Fingerprint = std::pair<std::vector<int32_t>, std::vector<uint32_t>>;
+std::optional<Fingerprint> fingerprint(Object character) {
+    constexpr auto listType = "System.Collections.Generic.List`1<System.Int32>";
+    void* args[]{character};
+    const auto equip = getObject(getManagedSingleton(kItems), kItems, "getEquipData(app.Character)",
+                                 "app.ReadOnlyEquipData", args);
+    const auto list = getObject(equip, "app.ReadOnlyEquipData", "getItemIds()", listType);
+    const auto countMethod = findMethod(listType, "get_Count()", "System.Int32");
+    const auto itemMethod = findMethod(listType, "get_Item(System.Int32)", "System.Int32");
+    const auto count = read<int32_t>(countMethod, list);
+    const auto ids = readCanonicalPartyIds();
+    if (!ids || !count || *count < 0 || *count > 128) return std::nullopt;
+    Fingerprint result{{}, *ids};
+    for (int32_t i = 0; i < *count; ++i) {
+        void* index[]{slot(static_cast<uint32_t>(i))};
+        const auto id = read<int32_t>(itemMethod, list, index);
+        if (!id) return std::nullopt;
+        result.first.push_back(*id);
+    }
+    if (read<int32_t>(countMethod, list) != count) return std::nullopt;
+    return result;
+}
+
+bool restoreMeta(Object character, const VisualState& state) {
+    const auto swapper = getObject(character, "app.Character", "get_HumanPartSwapper()", kSwapper);
+    const auto* types = api().type_definition;
+    if (!swapper || !metaLayout() || !types->create_instance || state.visor > UINT8_MAX) return false;
+    // Only this new instance is writable. Never use get_Meta() as the destination.
+    const auto meta = types->create_instance(findType(kMeta), 0);
+    if (!instanceOf(meta, findType(kMeta)) || api().managed_object->get_size(meta) < 184) return false;
+    api().managed_object->add_ref(meta);
+    struct Release {
+        Object obj;
+        ~Release() { api().managed_object->release(obj); }
+    } release{meta};
+    if (!call(meta, kMeta, ".ctor()")) return false;
+    auto bytes = reinterpret_cast<std::byte*>(meta);
+    std::memset(bytes + 0x10, 0, 8); // _Locked
+    std::memcpy(bytes + 0x18, state.styles.data(), sizeof(state.styles));
+    void* args[]{meta, slot(state.visor)};
+    return call(swapper, kSwapper, "restore(app.CharacterEditDefine.MetaData,app.CharacterEditDefine.VisorSwitch)", args);
+}
+} // namespace
+
+CharacterProfileMsg captureProfile(Object character, ActorKind kind) {
+    if (!characterId(character)) return {};
+    CharacterProfileMsg profile;
+    profile.kind = kind;
+    const auto holder = getObject(character, "app.Character", "get_Context()", "app.ContextHolder");
+    const auto human = getObject(character, "app.Character", "get_Human()", kHuman);
+    if (kind == ActorKind::Arisen) {
+        const auto personal = personalContext(holder);
+        profile.displayName = managedString(getObject(personal, kPersonal, "get_NameProp()", "System.String"));
+        if (profile.displayName.empty())
+            profile.displayName = managedString(getObject(personal, kPersonal, "get_NickNameProp()", "System.String"));
+    } else {
+        const auto data = getObject(human, kHuman, "get_PawnDataContext()", "app.PawnDataContext");
+        profile.displayName = managedString(getObject(data, "app.PawnDataContext", "get_Name()", "System.String"));
+    }
+    const auto status = getObject(human, kHuman, "get_StatusContext()", "app.HumanStatusContext");
+    auto level = read<int32_t>(findMethod("app.HumanStatusContext", "get_Level()", "System.Int32"), status);
+    if (!level || *level <= 0) level = read<int32_t>(findMethod("app.ContextHolder", "get_Level()", "System.Int32"), holder);
+    profile.level = static_cast<uint16_t>(std::clamp(level.value_or(1), 1, 65535));
+    profile.vocationId = vocation(character);
+    if (const auto visual = readVisual(character)) {
+        AppearanceBlob blob;
+        blob.visual = *visual;
+        const auto bytes = std::as_bytes(std::span{&blob, 1});
+        profile.appearanceBlob.assign(bytes.begin(), bytes.end());
+    }
+    const auto right = read<uint32_t>(game.rightWeapon, character);
+    const auto left = read<uint32_t>(game.leftWeapon, character);
+    if (right && left) {
+        profile.equipIds = {*right, *left};
+        if (const auto gear = fingerprint(character)) {
+            for (auto item : gear->first) {
+                if (profile.equipIds.size() == 64) break;
+                profile.equipIds.push_back(static_cast<uint32_t>(item));
+            }
+        }
+    }
+    uint32_t hash = 2166136261u;
+    const auto mix = [&](auto span) {
+        for (auto byte : std::as_bytes(span)) hash = (hash ^ std::to_integer<uint8_t>(byte)) * 16777619u;
     };
-    static_assert(sizeof(Metadata) == 28 && std::is_trivially_copyable_v<Metadata>);
-    const Metadata data{{'D','D','2','P'}, *id, sample.maxHp, sample.hp,
-                        read<uint32_t>(game.physique, character).value_or(0),
-                        read<uint32_t>(game.rightAppearance, character).value_or(0),
-                        read<uint32_t>(game.leftAppearance, character).value_or(0)};
-    const auto bytes = std::as_bytes(std::span{&data, 1});
-    profile.appearanceBlob.assign(bytes.begin(), bytes.end());
+    mix(std::span{profile.displayName});
+    mix(std::span{&profile.level, 1});
+    mix(std::span{&profile.vocationId, 1});
+    mix(std::span{profile.equipIds});
+    mix(std::span{profile.appearanceBlob});
+    profile.revision = hash ? hash : 1;
     return profile;
+}
+
+bool restoreVisuals(Object character, const VisualState& original) {
+    if (characterId(character) != original.charaId) return false;
+    const bool restored = restoreMeta(character, original);
+    void* args[]{character};
+    return call(getManagedSingleton(kItems), kItems, "applyEquipDataForCharacter(app.Character)", args) && restored;
+}
+
+bool swapVisuals(Object character, const CharacterProfileMsg& profile, std::optional<VisualState>& original,
+                 bool& disabled) {
+    if (disabled || profile.appearanceBlob.size() != sizeof(AppearanceBlob) || isSaveDataManagerBusy()) return false;
+    AppearanceBlob blob;
+    std::memcpy(&blob, profile.appearanceBlob.data(), sizeof(blob));
+    const auto& visual = blob.visual;
+    if (std::memcmp(blob.tag, "DD2M", 4) || blob.version != 1 || visual.visor > UINT8_MAX ||
+        profile.equipIds.size() < 2 || visual.right != profile.equipIds[0] || visual.left != profile.equipIds[1]) return false;
+    if (!validVisual(visual)) {
+        logLine("error=dd2_invalid_visual_enum");
+        return false;
+    }
+    const auto before = fingerprint(character);
+    if (!before) return false;
+    if (!original) original = readVisual(character);
+    if (!original || original->charaId != characterId(character)) return false;
+    void* args[]{character, slot(visual.right), slot(visual.left), slot(1), nullptr, nullptr};
+    const bool applied = restoreMeta(character, visual) && call(getManagedSingleton(kItems), kItems,
+        "setWeaponModel(app.Character,app.WeaponID,app.WeaponID,System.Boolean,System.Boolean,System.Boolean)", args);
+    if (fingerprint(character) != before) {
+        disabled = true;
+        logLine("ERROR dd2_visual_fingerprint_changed swaps_disabled=true");
+    }
+    if (disabled || !applied) {
+        if (restoreVisuals(character, *original)) original.reset();
+        return false;
+    }
+    return true;
 }
 
 namespace {
@@ -594,7 +885,8 @@ std::span<const Object> enemies(bool includeDead) {
     liveSlots.resize(count);
     for (size_t i = 0; i < count; ++i) {
         auto& enemy = enemySlots[i];
-        if (!instanceOf(enemy, element)) enemy = nullptr;
+        enemy = instanceOf(enemy, element) ? getObject(enemy, kEnemy, "get_Chara()", "app.Character") : nullptr;
+        if (!instanceOf(enemy, findType("app.Character"))) enemy = nullptr;
         const auto dead = read<uint8_t>(game.isDead, enemy);
         if (!dead) enemy = nullptr;
         liveSlots[i] = dead.value_or(1) ? nullptr : enemy;
@@ -624,7 +916,7 @@ std::optional<Vec3> characterPosition(Object character) {
 }
 
 bool setEnemyHp(Object enemy, float hp) {
-    if (!onUpdate() || !std::isfinite(hp) || hp < 0.0f || !instanceOf(enemy, findType(kEnemy))) return false;
+    if (!onUpdate() || !std::isfinite(hp) || hp < 0.0f || !instanceOf(enemy, findType("app.Character"))) return false;
     const auto maxHp = sampleTransform(enemy).maxHp;
     if (!(maxHp > 0.0f && hp <= maxHp)) return false;
     const auto hit = read<Object>(game.hit, enemy).value_or(nullptr);
@@ -632,12 +924,6 @@ bool setEnemyHp(Object enemy, float hp) {
     void* args[]{reinterpret_cast<void*>(static_cast<uintptr_t>(std::bit_cast<uint32_t>(hp))), nullptr};
     reframework::InvokeRet ignored{};
     return invokeMethod(game.setHp, hit, ignored, args);
-}
-
-int32_t characterExp(Object character) {
-    if (!onUpdate() || !instanceOf(character, findType("app.Character"))) return 0;
-    void* args[]{character};
-    return read<int32_t>(game.characterExp, getManagedSingleton("app.CharacterManager"), args).value_or(0);
 }
 
 NativeRewardResult addExpAndJobPoint(uint32_t charaId, int32_t xp, int32_t dcp) {
@@ -652,6 +938,7 @@ NativeRewardResult addExpAndJobPoint(uint32_t charaId, int32_t xp, int32_t dcp) 
                  reinterpret_cast<void*>(static_cast<uintptr_t>(xp)),
                  reinterpret_cast<void*>(static_cast<uintptr_t>(dcp))};
     reframework::InvokeRet ignored{};
+    ReplicationScope guard(replicatedExpDepth);
     return invokeMethod(game.addExp, nullptr, ignored, args) ? NativeRewardResult::Applied : NativeRewardResult::Failed;
 }
 
@@ -679,44 +966,17 @@ bool addGetItemNotice(int32_t itemId, int32_t count) {
     return invokeMethod(game.itemNotice, getManagedSingleton("app.GuiManager"), ignored, args);
 }
 
-void refreshCommonItems() {
-    // The TDB is ready at the title screen, before the item dictionary is populated.
-    if (!onUpdate() || !game.commonItems.empty() || game.itemScanAttempts >= 5 ||
-        frameMs < game.nextItemScanMs || !game.itemData || !game.dropWarning || !game.editLimited ||
-        !isGamePlaying() || isSaveDataManagerBusy()) return;
-    const auto manager = getManagedSingleton(kItems);
-    const auto type = findType("app.ItemIDEnum");
-    const auto param = findType("app.ItemCommonParam");
-    const auto* fields = api().field;
-    game.nextItemScanMs = frameMs + (2000ull << game.itemScanAttempts);
-    ++game.itemScanAttempts;
-    if (type && param && instanceOf(manager, findType(kItems))) {
-        for (int32_t candidate = 1; candidate <= 64; ++candidate) {
-            const auto name = std::format("It{:06}", candidate);
-            const auto field = api().type_definition->find_field(type, name.c_str());
-            if (!field || !fields->is_static(field) || !fields->is_literal(field) ||
-                fields->get_type(field) != type) continue;
-            const void* raw = fields->get_init_data(field);
-            if (!raw) raw = fields->get_data_raw(field, nullptr, false);
-            if (!raw) continue;
-            int32_t id{};
-            std::memcpy(&id, raw, sizeof(id));
-            if (id != candidate) continue;
-            void* args[]{reinterpret_cast<void*>(static_cast<uintptr_t>(id))};
-            const auto data = read<Object>(game.itemData, manager, args).value_or(nullptr);
-            if (!instanceOf(data, param) || read<uint8_t>(game.dropWarning, manager, args).value_or(1) ||
-                read<uint8_t>(game.editLimited, manager, args).value_or(1)) continue;
-            game.commonItems.push_back(id);
-        }
-    }
-    logLine(std::format("event=dd2_common_item_literals count={} attempt={}",
-                        game.commonItems.size(), game.itemScanAttempts));
-}
-
-std::optional<int32_t> commonLootItem(uint32_t roll) {
-    refreshCommonItems();
-    if (!onUpdate() || game.commonItems.empty()) return std::nullopt;
-    return game.commonItems[roll % game.commonItems.size()];
+std::optional<ItemInfo> verifiedItem(int32_t itemId) {
+    if (itemId <= 0) return std::nullopt;
+    void* args[]{slot(static_cast<uint32_t>(itemId))};
+    constexpr auto param = "app.ItemCommonParam";
+    const auto data = read<Object>(game.itemData, getManagedSingleton(kItems), args).value_or(nullptr);
+    if (!instanceOf(data, findType(param)) ||
+        read<int32_t>(findMethod(param, "get_Id()", "System.Int32"), data) != itemId ||
+        read<uint8_t>(findMethod(param, "get_IsKey()", "System.Boolean"), data).value_or(1)) return std::nullopt;
+    const auto cash = read<uint8_t>(findMethod(param, "get_IsCash()", "System.Boolean"), data);
+    if (!cash) return std::nullopt;
+    return ItemInfo{*cash != 0};
 }
 
 bool canGrantItem(int32_t itemId, int32_t count, uint32_t charaId) {
@@ -725,8 +985,7 @@ bool canGrantItem(int32_t itemId, int32_t count, uint32_t charaId) {
     void* args[]{reinterpret_cast<void*>(static_cast<uintptr_t>(itemId)),
                  reinterpret_cast<void*>(static_cast<uintptr_t>(count)),
                  reinterpret_cast<void*>(static_cast<uintptr_t>(charaId))};
-    const auto data = read<Object>(game.itemData, manager, std::span{args}.first(1)).value_or(nullptr);
-    if (!instanceOf(data, findType("app.ItemCommonParam"))) return false;
+    if (count > 99 || !verifiedItem(itemId)) return false;
     return read<uint8_t>(game.getEnable, manager, args).value_or(0) != 0;
 }
 
@@ -738,27 +997,360 @@ bool grantVerifiedItem(int32_t itemId, int32_t count) {
     void* args[]{reinterpret_cast<void*>(static_cast<uintptr_t>(itemId)),
                  reinterpret_cast<void*>(static_cast<uintptr_t>(count)), player};
     reframework::InvokeRet ignored{};
+    ReplicationScope guard(replicatedGrantDepth);
+    Dd2GameplayHooks::expectGrant(itemId, count);
     return invokeMethod(game.getItem, getManagedSingleton(kItems), ignored, args);
 }
 
-bool applyMotion(Object character, uint32_t motionId) {
-    if (!motionId) return false;
-    void* args[]{reinterpret_cast<void*>(static_cast<uintptr_t>(motionId))};
-    return read<uint8_t>(game.setMotion, character, args).value_or(0) != 0;
+namespace {
+Object treeLayer(Object motion, uint32_t index) {
+    if (index >= read<uint32_t>(game.layerCount, motion).value_or(0)) return nullptr;
+    void* args[]{slot(index)};
+    return read<Object>(game.layer, motion, args).value_or(nullptr);
 }
 
-bool sampleMotion(Object character, uint32_t& motionId, uint32_t& bankId) {
-    motionId = bankId = 0;
-    if (!game.layer || !game.motionId || !game.bankId) return false;
-    const auto motion = read<Object>(game.motion, character).value_or(nullptr);
-    void* args[]{nullptr}; // layer zero
-    const auto layer = read<Object>(game.layer, motion, args).value_or(nullptr);
+bool loadedBank(Object character, Object motion, uint32_t bank, MotionBanks& cache) {
+    const auto owner = reinterpret_cast<uintptr_t>(character);
+    const auto generation = reinterpret_cast<uintptr_t>(motion);
+    if (owner != cache.character || generation != cache.motion || frameMs >= cache.refreshAt) {
+        cache = {owner, generation, frameMs + 1000, {}};
+        const auto table = read<Object>(game.banks, motion).value_or(nullptr);
+        const auto array = findType("System.UInt32[]");
+        const auto* objects = api().managed_object;
+        if (!instanceOf(table, array) || objects->get_vm_obj_type(table) != REFRAMEWORK_VM_OBJ_TYPE_ARRAY) return false;
+        // Measure the array header for this VM, including the stride of unboxed UInt32.
+        static const size_t header = [array, objects]() -> size_t {
+            const auto element = findType("System.UInt32");
+            const auto create = api().functions->create_managed_array;
+            if (!element || !create || api().type_definition->get_valuetype_size(element) != 4) return 0;
+            const auto empty = create(element, 0);
+            const auto pair = create(element, 2);
+            if (!instanceOf(empty, array) || !instanceOf(pair, array)) return 0;
+            const auto size = objects->get_size(empty);
+            return objects->get_size(pair) == size + 8 ? size : 0;
+        }();
+        const auto size = objects->get_size(table);
+        if (!header || size <= header || size - header > 16384 || (size - header) % 4) return false;
+        cache.ids.resize((size - header) / 4);
+        std::memcpy(cache.ids.data(), reinterpret_cast<const std::byte*>(table) + header, size - header);
+    }
+    return std::ranges::find(cache.ids, bank) != cache.ids.end();
+}
+} // namespace
+
+MotionSample sampleMotionLayer(Object character, uint32_t index) {
+    const auto layer = treeLayer(read<Object>(game.motion, character).value_or(nullptr), index);
+    if (!layer) return {};
     const auto id = read<uint32_t>(game.motionId, layer);
     const auto bank = read<uint32_t>(game.bankId, layer);
-    if (!id || !*id || !bank) return false;
-    motionId = *id;
-    bankId = *bank;
+    const auto frame = readNonNeg(game.frame, layer);
+    const auto speed = readFloat(game.speed, layer);
+    if (!id || !bank || *id == UINT32_MAX || *bank == UINT32_MAX || !frame || !speed) return {};
+    return {*bank, *id, *frame, *speed, static_cast<uint8_t>(index ? 5 : 1)};
+}
+
+bool applyMotionLayer(Object character, uint32_t index, const MotionSample& sample, MotionBanks& cache) {
+    if (!(sample.flags & 1) || (index && !(sample.flags & 4)) || sample.motionId == UINT32_MAX ||
+        sample.bankId == UINT32_MAX || !std::isfinite(sample.frame) || sample.frame < 0 ||
+        sample.frame > 100000 || !std::isfinite(sample.speed) || std::abs(sample.speed) > 16) return false;
+    const auto motion = read<Object>(game.motion, character).value_or(nullptr);
+    if (!motion || !loadedBank(character, motion, sample.bankId, cache)) return false;
+    const auto layer = treeLayer(motion, index);
+    if (!layer) return false;
+    reframework::InvokeRet out{};
+    if (read<uint32_t>(game.motionId, layer) != sample.motionId ||
+        read<uint32_t>(game.bankId, layer) != sample.bankId) {
+        void* args[]{slot(sample.bankId), slot(sample.motionId), scalar(sample.frame)};
+        if (!invokeMethod(game.change, layer, out, args)) return false;
+    } else if (const auto frame = readNonNeg(game.frame, layer); frame && std::abs(*frame - sample.frame) > 8) {
+        const auto end = readNonNeg(game.endFrame, layer).value_or(sample.frame);
+        void* args[]{scalar(std::min(sample.frame, end))};
+        if (!invokeMethod(game.setFrame, layer, out, args)) return false;
+    }
+    void* speed[]{scalar(sample.speed)};
+    return invokeMethod(game.setSpeed, layer, out, speed);
+}
+
+void resetMotionSpeed(Object character, uint32_t index) {
+    const auto layer = treeLayer(read<Object>(game.motion, character).value_or(nullptr), index);
+    if (!layer) return;
+    reframework::InvokeRet out{};
+    void* speed[]{scalar(1.0f)};
+    invokeMethod(game.setSpeed, layer, out, speed);
+}
+
+void applyLocomotion(Object character, const ActorStateSample& state) {
+    constexpr auto type = "app.LocomotionController";
+    const auto ctrl = getObject(character, "app.Character", "get_LocomotionCtrl()", type);
+    if (!ctrl || !finite(state.velocity)) return;
+    const auto v = state.velocity;
+    const float speed = std::hypot(v.x, v.z);
+    const auto q = state.rotation;
+    const float facing = std::atan2(2 * (q.x*q.z + q.w*q.y), 1 - 2 * (q.x*q.x + q.y*q.y));
+    const float angle = speed < 0.1f ? 0 : std::remainder((std::atan2(v.x, v.z) - facing) * 57.29578f, 360.0f);
+    // TDB LocomotionSpeedTypeEnum runs from Idle=0 to Dash=3. Interpolate between gaits.
+    const float gait = std::clamp(speed / 2.0f, 0.0f, 3.0f);
+    void* speedArg[]{scalar(gait)};
+    void* angleArg[]{scalar(angle)};
+    void* weaponArg[]{slot((state.flags & 2u) != 0)};
+    if (!call(ctrl, type, "set_SpeedType(System.Single)", speedArg)) {
+        void* discrete[]{slot(static_cast<uint32_t>(std::round(gait)))};
+        call(ctrl, type, "set_DiscreteSpeedType(app.LocomotionSpeedTypeEnum)", discrete);
+    }
+    call(ctrl, type, "set_TargetMoveAngleDeg(System.Single)", angleArg);
+    call(ctrl, type, "set_IsDrawWeapon(System.Boolean)", weaponArg);
+}
+
+Object component(Object character, const char* type) {
+    const auto go = getObject(character, "via.Component", "get_GameObject()", "via.GameObject");
+    const auto target = findType(type);
+    const auto* types = api().type_definition;
+    if (!go || !target || !types->get_runtime_type) return nullptr;
+    // Engine base types are outside the game dump. Verify the reflected overload and its return type.
+    static const Method getComponent = []() -> Method {
+        const auto owner = findType("via.GameObject");
+        if (!owner) return nullptr;
+        const auto candidate = api().type_definition->find_method(owner, "getComponent(System.Type)");
+        if (!candidate) return nullptr;
+        const auto result = api().method->get_return_type(candidate);
+        if (!result || api().type_definition->is_valuetype(result)) return nullptr;
+        return matches(candidate, owner, "getComponent(System.Type)", fullName(result), false) ? candidate : nullptr;
+    }();
+    void* args[]{types->get_runtime_type(target)};
+    if (!args[0]) return nullptr;
+    const auto obj = read<Object>(getComponent, go, args).value_or(nullptr);
+    return instanceOf(obj, target) ? obj : nullptr;
+}
+
+Object playerExpRecipient() {
+    const auto human = getObject(manualPlayer(), "app.Character", "get_Human()", kHuman);
+    return getObject(human, kHuman, "get_GetExpRecipient()", "app.ExpDispenser.ExpRecipient");
+}
+
+std::string localizedMessage(Guid guid) {
+    const auto type = findType("System.Guid");
+    if (!type || api().type_definition->get_valuetype_size(type) != sizeof(Guid)) return {};
+    alignas(16) auto copy = guid;
+    void* args[]{&copy};
+    const auto method = findStaticMethod("app.MessageManager", "getMessage(System.Guid)", "System.String");
+    return managedString(read<Object>(method, nullptr, args).value_or(nullptr));
+}
+
+bool playDialogue(const DialogueEventMsg& line) {
+    const auto type = findType("System.Guid");
+    if (!type || api().type_definition->get_valuetype_size(type) != sizeof(Guid) || !line.voiceTriggerId) return false;
+    constexpr auto sound = "app.SoundVoiceManager";
+    constexpr auto holder = "app.CharacterListHolder";
+    constexpr auto voice = "app.WwiseVoiceController";
+    void* who[]{slot(line.speakerCharaId)};
+    const auto speaker = getObject(getManagedSingleton(holder), holder, "getCharacter(app.CharacterID)", "app.Character", who);
+    const auto controller = component(speaker, voice);
+    if (!controller) return false;
+    alignas(16) auto guid = line.messageGuid;
+    void* args[]{&guid, who[0]};
+    for (auto getter : {"getNpcVoiceContainer(System.Guid,app.CharacterID)",
+                        "getCharacterVoiceContainer(System.Guid,app.CharacterID)"}) {
+        const auto container = getObject(getManagedSingleton(sound), sound, getter, "app.WwiseContainerApp", args);
+        if (!container) continue;
+        void* trigger[]{container, slot(line.voiceTriggerId), nullptr};
+        const auto method = findMethod(voice, "trigger(app.WwiseContainerApp,System.UInt32,System.Boolean)", "System.UInt32");
+        if (read<uint32_t>(method, controller, trigger).value_or(0)) return true;
+    }
+    return false;
+}
+
+namespace {
+constexpr auto kSound = "app.SoundVoiceManager";
+constexpr auto kGender = "app.Gender";
+constexpr auto kPersonality = "app.PersonalityDefine.PersonalityID";
+constexpr auto kVoicePersonality = "app.SoundVoiceManager.PawnPersonalityType";
+constexpr auto kTone = "app.SoundVoiceManager.VoiceToneType";
+
+// The dump names the enums but doesn't list their constants. Check the live literal table
+// before passing values from a peer to the catalog. Never assume PersonalityID is a voice ID.
+bool voiceEnumValue(const char* name, uint32_t value) {
+    const auto type = findType(name);
+    const auto* types = api().type_definition;
+    const auto* fields = api().field;
+    if (!type || !types->is_enum(type) || !fields->get_init_data || !fields->is_literal) return false;
+    const auto bytes = types->get_valuetype_size(type);
+    if (bytes != 1 && bytes != 2 && bytes != 4) return false;
+    for (const auto field : fieldsOf(type)) {
+        if (!field || !fields->is_literal(field) || fields->get_type(field) != type) continue;
+        const auto data = fields->get_init_data(field);
+        if (!data) continue;
+        uint32_t literal{};
+        std::memcpy(&literal, data, bytes);
+        if (literal == value) return true;
+    }
+    return false;
+}
+} // namespace
+
+std::optional<uint32_t> capturePawnVoice(Object character) {
+    constexpr auto context = "app.PawnDataContext";
+    const auto human = getObject(character, "app.Character", "get_Human()", kHuman);
+    const auto data = getObject(human, kHuman, "get_PawnDataContext()", context);
+    if (!data) return {};
+    const auto gender = read<uint32_t>(findMethod(context, "get_VoiceGender()", kGender), data);
+    const auto tone = read<uint32_t>(findMethod(context, "get_VoiceToneType()", kTone), data);
+    const auto personality = read<uint32_t>(findMethod(context, "get_Personality()", kPersonality), data);
+    if (!gender || !tone || !personality || *gender > 255 || *tone > 255 ||
+        !voiceEnumValue(kGender, *gender) || !voiceEnumValue(kTone, *tone) ||
+        !voiceEnumValue(kPersonality, *personality)) return {};
+    void* args[]{slot(*personality)};
+    const auto convert = findStaticMethod(kSound, "convertPawnPersonalityToVoice(app.PersonalityDefine.PersonalityID)",
+                                          kVoicePersonality);
+    const auto voice = read<uint32_t>(convert, nullptr, args);
+    if (!voice || *voice > 255 || !voiceEnumValue(kVoicePersonality, *voice)) return {};
+    // Keep PawnVoiceProfileMsg unchanged. Old clients use this opaque ID for spatial voice selection.
+    return kPawnVoiceTag | (*gender << 16) | (*voice << 8) | *tone;
+}
+
+Object pawnTalkContainer(uint32_t voiceTypeId) {
+    if ((voiceTypeId & 0xFF000000u) != kPawnVoiceTag) return nullptr;
+    const auto gender = (voiceTypeId >> 16) & 255u;
+    const auto personality = (voiceTypeId >> 8) & 255u;
+    const auto tone = voiceTypeId & 255u;
+    if (!voiceEnumValue(kGender, gender) || !voiceEnumValue(kVoicePersonality, personality) ||
+        !voiceEnumValue(kTone, tone)) return nullptr;
+    const auto manager = getManagedSingleton(kSound);
+    void* args[]{slot(gender), slot(personality), slot(tone), nullptr};
+    // requestCreatePawnVoice requires an instance ID and a managed completion callback.
+    // Borrow only a resident talk container. Never register or replace the rental's own voice.
+    const auto ready = findMethod(kSound, "checkSetupPawnTalk(app.Gender,app.SoundVoiceManager.PawnPersonalityType,"
+        "app.SoundVoiceManager.VoiceToneType)", "System.Boolean");
+    if (!read<uint8_t>(ready, manager, std::span{args}.first<3>()).value_or(0)) return nullptr;
+    return getObject(manager, kSound, "getPawnTalkContainer(app.Gender,app.SoundVoiceManager.PawnPersonalityType,"
+        "app.SoundVoiceManager.VoiceToneType,System.Boolean)", "app.WwiseContainerApp", args);
+}
+
+bool playPawnVoice(Object character, const VoiceGrantMsg& grant) {
+    constexpr auto voice = "app.WwiseVoiceController";
+    const auto key = grant.intent.lineKey;
+    const auto trigger = static_cast<uint32_t>(key);
+    if (!character || !isPawnTalkLine(grant.intent)) return false;
+    const auto controller = component(character, voice);
+    if (!controller || read<uint8_t>(findMethod(voice, "get_IsPlayingVoice()", "System.Boolean"),
+                                    controller).value_or(1)) return false;
+    const auto container = pawnTalkContainer(static_cast<uint32_t>(key >> 32));
+    if (!container) return false;
+    void* args[]{container, slot(trigger), nullptr};
+    const auto method = findMethod(voice, "trigger(app.WwiseContainerApp,System.UInt32,System.Boolean)", "System.UInt32");
+    return read<uint32_t>(method, controller, args).value_or(0) != 0;
+}
+
+namespace {
+constexpr auto kTime = "app.TimeManager";
+constexpr auto kWeather = "app.WeatherManager";
+
+// The dump names State but does not enumerate it. Read the actual look's State through TDB.
+std::optional<uint32_t> weatherState(Object manager) {
+    const auto type = findType("app.WeatherManager.WeatherLookData");
+    const auto state = findType("app.WeatherManager.WeatherLookData.State");
+    const auto* types = api().type_definition;
+    const auto* fields = api().field;
+    if (!manager || !type || !state || !types->is_enum(state)) return {};
+    const auto field = types->find_field(findType(kWeather), "_WeatherLookData");
+    if (!field || fields->get_type(field) != type || fields->is_static(field)) return {};
+    const bool valueType = types->is_valuetype(type);
+    void* data = valueType ? fields->get_data_raw(field, manager, false) : objectField(manager, field);
+    if (!data) return {};
+    for (auto f : fieldsOf(type)) {
+        if (fields->is_static(f) || fields->get_type(f) != state) continue;
+        const auto ptr = fields->get_data_raw(f, data, valueType);
+        const auto size = types->get_valuetype_size(state);
+        if (!ptr || !size || size > 4) return {};
+        uint32_t value{};
+        std::memcpy(&value, ptr, size);
+        return value;
+    }
+    return {};
+}
+} // namespace
+
+WorldStateSyncMsg sampleWorld() {
+    WorldStateSyncMsg state;
+    const auto time = getManagedSingleton(kTime);
+    const auto day = read<int32_t>(findMethod(kTime, "get_InGameDay()", "System.Int32"), time);
+    const auto hour = read<int32_t>(findMethod(kTime, "get_InGameHour()", "System.Int32"), time);
+    const auto minute = read<int32_t>(findMethod(kTime, "get_InGameMinute()", "System.Int32"), time);
+    if (day && hour && minute) {
+        state.day = *day;
+        state.hour = *hour;
+        state.minute = *minute;
+        state.flags |= 1;
+    }
+    const auto weather = read<uint32_t>(findMethod(kWeather, "get_NowWeatherEnum()", "app.WeatherManager.WeatherEnum"),
+                                        getManagedSingleton(kWeather));
+    if (weather && *weather > 0 && *weather < 16) {
+        state.weather = *weather;
+        state.flags |= 2;
+    }
+    const auto pose = sampleTransform(manualPlayer());
+    if (transform.universal && (pose.flags & 1) && validPose(pose.position, pose.rotation)) {
+        state.hostPos = pose.position;
+        state.hostRot = pose.rotation;
+        state.flags |= 4;
+    }
+    return state;
+}
+
+bool applyWorldLook(const WorldStateSyncMsg& state) {
+    if (!isGamePlaying() || isSaveDataManagerBusy()) return false;
+    if ((state.flags & 1) && state.day >= 0 && state.day <= 1000000 &&
+        state.hour >= 0 && state.hour < 24 && state.minute >= 0 && state.minute < 60) {
+        void* args[]{slot(static_cast<uint32_t>(state.day)), slot(static_cast<uint32_t>(state.hour)),
+                     slot(static_cast<uint32_t>(state.minute)), nullptr};
+        call(getManagedSingleton(kTime), kTime, "setTimeLook(System.Int32,System.Int32,System.Int32,System.Boolean)", args);
+    }
+    if (!(state.flags & 2) || !state.weather || state.weather >= 16) return false;
+    const auto manager = getManagedSingleton(kWeather);
+    const auto area = read<uint32_t>(findMethod(kWeather, "get_NowArea()", "app.WeatherArea"), manager);
+    if (!area || !weatherState(manager) ||
+        !findMethod(kWeather, "deactivateWeatherLook(app.WeatherManager.WeatherLookData.State)", "System.Void")) return false;
+    void* args[]{slot(state.weather), slot(*area)};
+    return call(manager, kWeather, "changeWeatherLook(app.WeatherManager.WeatherEnum,app.WeatherArea)", args);
+}
+
+bool releaseTimeLook() {
+    const auto time = getManagedSingleton(kTime);
+    const auto day = read<int32_t>(findMethod(kTime, "get_InGameDay()", "System.Int32"), time);
+    const auto hour = read<int32_t>(findMethod(kTime, "get_InGameHour()", "System.Int32"), time);
+    const auto minute = read<int32_t>(findMethod(kTime, "get_InGameMinute()", "System.Int32"), time);
+    if (!day || !hour || !minute || *day < 0 || *day > 1000000 ||
+        *hour < 0 || *hour >= 24 || *minute < 0 || *minute >= 60) return false;
+    void* args[]{slot(static_cast<uint32_t>(*day)), slot(static_cast<uint32_t>(*hour)),
+                 slot(static_cast<uint32_t>(*minute)), nullptr};
+    return call(time, kTime, "setTimeLook(System.Int32,System.Int32,System.Int32,System.Boolean)", args);
+}
+
+bool releaseWeather() {
+    const auto manager = getManagedSingleton(kWeather);
+    const auto state = weatherState(manager);
+    if (!state) return false;
+    void* args[]{slot(*state)};
+    return call(manager, kWeather, "deactivateWeatherLook(app.WeatherManager.WeatherLookData.State)", args);
+}
+
+bool warpToHost(Vec3 position, Quat rotation) {
+    if (!transform.universal || !validPose(position, rotation) || !isGamePlaying() || isSaveDataManagerBusy()) return false;
+    const auto type = findType("app.CharacterWarpOption");
+    const auto field = type ? api().type_definition->find_field(type, "ClearPosRotHistory") : nullptr;
+    if (!field || api().field->get_offset_from_base(field) != 0x10 || api().field->get_type(field) != type) return false;
+    const auto option = objectField(nullptr, field);
+    if (!option) return false;
+    Position world{position.x, position.y, position.z, 0};
+    alignas(16) auto rot = rotation;
+    void* args[]{&world, &rot, option};
+    if (!call(manualPlayer(), "app.Character", "warp(via.Position,via.Quaternion,app.CharacterWarpOption)", args)) return false;
+    comebackMainPawn();
     return true;
+}
+
+bool resetPawnLostTimer(uint32_t id) {
+    void* args[]{slot(id)};
+    return id && call(getManagedSingleton(kPawn), kPawn, "resetPawnLostTimer(app.CharacterID)", args);
 }
 
 bool isClimbingCharacter(Object character) {
@@ -890,11 +1482,6 @@ bool isGamePlaying() {
     const bool playing = read<uint8_t>(game.playing, getManagedSingleton(kFlow)).value_or(0) != 0;
     if (!playing && onUpdate()) {
         clearMotionHistory();
-        if (game.itemScanAttempts && !isInGamePhase()) {
-            game.commonItems.clear();
-            game.itemScanAttempts = 0;
-            game.nextItemScanMs = 0;
-        }
     }
     return playing;
 }
@@ -1162,11 +1749,14 @@ ActorStateSample sampleTransform(Object character, uint32_t* motionBankId) {
     } else if (const auto value = readNonNeg(game.stamina, manager)) {
         sample.stamina = *value;
     }
-    uint32_t bank{};
-    if (!sampleMotion(character, sample.activeActionId, bank)) {
-        sample.activeActionId = read<uint32_t>(game.step, character).value_or(0);
-    }
-    if (motionBankId) *motionBankId = bank;
+    sample.fullBody = sampleMotionLayer(character, 0);
+    sample.upperBody = sampleMotionLayer(character, 1);
+    sample.activeActionId = (sample.fullBody.flags & 1) ? sample.fullBody.motionId :
+                            read<uint32_t>(game.step, character).value_or(0);
+    if (motionBankId) *motionBankId = sample.fullBody.bankId;
+    sample.vocationId = vocation(character);
+    if (read<uint8_t>(findMethod("app.Character", "get_IsDrawedWeapon()", "System.Boolean"), character).value_or(0))
+        sample.flags |= 2;
     sample.velocity = sampleVelocity(character, sample.position);
     const auto v = sample.velocity;
     const auto horizontalSq = v.x * v.x + v.z * v.z;
@@ -1200,7 +1790,8 @@ TransformResult applyTransform(Object character, const ActorStateSample& state, 
         if (!std::isfinite(distanceSquared)) return TransformResult::Failed;
         if (distanceSquared > 25.0) {
             const auto now = GetTickCount64();
-            const auto key = reinterpret_cast<uintptr_t>(character);
+            const auto key = characterId(character).value_or(0);
+            if (!key) return TransformResult::Failed;
             // Never evict an active cooldown, even during rapid character replacement.
             std::erase_if(lastWarpMs, [now](const auto& entry) { return now - entry.second >= 500; });
             if (lastWarpMs.size() >= 32 || !lastWarpMs.emplace(key, now).second) {

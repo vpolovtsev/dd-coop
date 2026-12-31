@@ -43,6 +43,10 @@ struct AdapterFixture {
         return adapter.slotMutatedByCoop_[slot];
     }
 
+    static const ddcoop::CharacterProfileMsg& firstProfile(const Dd1CoopAdapter& adapter) {
+        return adapter.puppets_[0].profile;
+    }
+
     static bool climbing(const Dd1CoopAdapter& adapter, ddcoop::NetId target) {
         return adapter.puppets_[0].climbing && adapter.puppets_[0].climbTarget == target;
     }
@@ -57,6 +61,35 @@ struct AdapterFixture {
     static bool hasHp(const Dd1CoopAdapter& adapter, ddcoop::NetId target, float hp) {
         const auto it = adapter.mirroredEnemies_.find(target);
         return it != adapter.mirroredEnemies_.end() && it->second.hp == hp;
+    }
+
+    static std::uintptr_t boundEnemyActor(const Dd1CoopAdapter& adapter, ddcoop::NetId target) {
+        const auto it = adapter.boundEnemies_.find(target);
+        return it == adapter.boundEnemies_.end() ? 0u : it->second.actor;
+    }
+
+    static size_t enemyInterpCount(const Dd1CoopAdapter& adapter) {
+        return adapter.enemyInterp_.size();
+    }
+
+    static size_t boundEnemyCount(const Dd1CoopAdapter& adapter) {
+        return adapter.boundEnemies_.size();
+    }
+
+    static size_t reverseEnemyCount(const Dd1CoopAdapter& adapter) {
+        return adapter.actorToEnemyNetId_.size();
+    }
+
+    static void resetEnemyCombat(Dd1CoopAdapter& adapter) {
+        adapter.resetCombat();
+    }
+
+    static bool hostObservedEnemy(const Dd1CoopAdapter& adapter) {
+        return adapter.prevHostEnemies_[0].actor != 0;
+    }
+
+    static bool combatReset(const Dd1CoopAdapter& adapter) {
+        return !adapter.lastPlayerPos_;
     }
 
     static bool hasLoot(const Dd1CoopAdapter& adapter, ddcoop::EventId id) {
@@ -414,6 +447,19 @@ constexpr unsigned actorRva(unsigned i) { return 0x10000 + 0x8000 * i; }
 std::uint32_t& word(unsigned rva) {
     return *reinterpret_cast<std::uint32_t*>(dd1::imageBase + rva);
 }
+
+// Shared cMotion entries in the private image, beyond the party records.
+constexpr unsigned motionEntries = 0x100000;
+std::uint32_t& motionEntry(unsigned id) { return word(motionEntries + 12 * id + 4); }
+
+void setupMotion(unsigned slot, unsigned id) {
+    const auto motion = actorRva(slot) + dd1::motionOffset;
+    word(motion) = dd1::imageBase + 0x1195D74;
+    word(motion + 0x134) = id + 1;
+    word(motion + 0x138) = dd1::imageBase + motionEntries;
+    motionEntry(id) = dd1::imageBase + 0x1C0000;
+}
+
 void setupWorld() {
     const auto base = dd1::imageBase;
     word(0x14FA4BC) = base + sysRva;
@@ -509,6 +555,31 @@ bool profileTest(dd1::Dd1CoopAdapter& adapter) {
            !std::memcmp(party(), vanilla.data(), vanilla.size());
 }
 
+bool metadataProfileTest(dd1::Dd1CoopAdapter& adapter) {
+    auto profile = adapter.captureLocalProfile(ddcoop::ActorKind::Arisen);
+    if (profile.appearanceBlob.size() != 48 || profile.equipIds.size() != 11) return false;
+    constexpr std::uint32_t gear = 0x10023;
+    profile.equipIds[3] = gear;
+    std::memcpy(profile.appearanceBlob.data() + 8, &gear, sizeof(gear));
+    PartyBytes before{};
+    std::memcpy(before.data(), party(), before.size());
+    const auto handle = adapter.spawnPuppet({}, ddcoop::LocalEngineSlot::E2_SupportPawn1);
+    if (!handle) return false;
+    const auto original = adapter.features();
+    auto safe = original;
+    safe.nativeAppearanceWrites = false;
+    adapter.setFeatures(safe);
+    const bool accepted = adapter.applyRemoteProfile(handle, profile);
+    adapter.setFeatures(original);
+    const auto& stored = dd1::AdapterFixture::firstProfile(adapter);
+    const bool ok = accepted && stored.equipIds == profile.equipIds &&
+                    stored.appearanceBlob == profile.appearanceBlob &&
+                    !dd1::AdapterFixture::edited(adapter, 0) &&
+                    !std::memcmp(party(), before.data(), before.size());
+    adapter.despawnPuppet(handle);
+    return ok;
+}
+
 bool motionTest(dd1::Dd1CoopAdapter& adapter) {
     using namespace ddcoop;
     constexpr NetId local{1, ActorKind::Arisen, 0};
@@ -549,6 +620,7 @@ bool motionTest(dd1::Dd1CoopAdapter& adapter) {
         const auto offset = actorRva(index) + 0x380;
         auto& fields = word(offset + 4);
         fields = 0xA5011234;
+        setupMotion(index, state.activeActionId);
         word(offset) = dd1::imageBase + 0x1221000;
         adapter.applyState(handle, state);
         if (fields != 0xA5011234) return false;
@@ -563,6 +635,41 @@ bool motionTest(dd1::Dd1CoopAdapter& adapter) {
         ++index;
     }
     return adapter.worldStatus().liveMotionWrites == before + 2;
+}
+
+bool motionBoundsTest(dd1::Dd1CoopAdapter& adapter) {
+    if (!adapter.features().nativeMotionWrites) return false;
+    const auto handle = adapter.spawnPuppet({}, ddcoop::LocalEngineSlot::E2_SupportPawn1);
+    if (!handle) return false;
+    constexpr auto motion = actorRva(2) + dd1::motionOffset;
+    setupMotion(2, 4);
+    motionEntry(5) = motionEntry(4); // Non-null just past the end to isolate the count check.
+    motionEntry(3) = 0;
+    motionEntry(2) = motionEntry(4);
+    auto& fields = word(motion + 4);
+    auto& previousTime = word(motion + 0x44);
+    fields = 0xA4011234;
+    word(motion + 0x40) = std::bit_cast<unsigned>(1.5f);
+    previousTime = std::bit_cast<unsigned>(9.f);
+    const auto before = adapter.worldStatus().liveMotionWrites;
+    ddcoop::ActorStateSample sample{};
+    sample.flags = 1;
+    sample.position.x = 5.f;
+    const auto apply = [&](unsigned action, unsigned expected, float time, unsigned writes) {
+        sample.activeActionId = action;
+        adapter.applyState(handle, sample);
+        return fields == expected && previousTime == std::bit_cast<unsigned>(time) &&
+               adapter.worldStatus().liveMotionWrites == before + writes;
+    };
+    if (!apply(5, 0xA4011234, 9.f, 0) || !apply(3, 0xA4011234, 9.f, 0) ||
+        !apply(4, 0xA5030004, 1.5f, 1)) return false;
+    word(motion + 0x40) = 0;
+    motionEntry(3) = motionEntry(4);
+    if (!apply(3, 0xA5030003, 0.f, 2)) return false; // Preserve a latched 0x100.
+    fields = 0xA4010003;
+    const bool ok = apply(2, 0xA4030002, 0.f, 3); // Zero time must not set 0x100.
+    adapter.despawnPuppet(handle);
+    return ok;
 }
 
 constexpr unsigned enemyInfo = 0xC000;
@@ -715,7 +822,201 @@ bool enemyTest(dd1::Dd1CoopAdapter& adapter) {
            AdapterFixture::hasHp(adapter, id, 0.f);
 }
 
+bool wave2EnemyAndHudTest(dd1::Dd1CoopAdapter& adapter) {
+    using dd1::AdapterFixture;
+    const auto prevFeatures = adapter.features();
+    auto flags = prevFeatures;
+    flags.enemySyncEnabled = true;
+    flags.combatSyncEnabled = true;
+    adapter.setFeatures(flags);
+    struct RestoreState {
+        dd1::Dd1CoopAdapter& adapter;
+        dd1::Dd1FeatureFlags flags;
+        ~RestoreState() {
+            AdapterFixture::resetEnemyCombat(adapter);
+            word(0x14FA4B0) = 0;
+            adapter.setFeatures(flags);
+        }
+    } restore{adapter, prevFeatures};
+
+    AdapterFixture::resetEnemyCombat(adapter);
+    constexpr unsigned manager = 0x5000, entries = 0x6000;
+    constexpr unsigned actorA = 0x200000, actorB = 0x210000, actorA2 = 0x220000, actorDead = 0x230000;
+    constexpr unsigned infoA = 0x240000, infoB = 0x241000, infoA2 = 0x242000, infoDead = 0x243000;
+    constexpr std::uint32_t archA = 0x011DF2A8u; // uEnemy base vtable RVA in .rdata
+    constexpr std::uint32_t archB = 0x011DF300u; // distinct enemy subclass vtable RVA in .rdata
+    const auto initEnemy = [](unsigned actor, unsigned info, std::uint32_t vtableRva,
+                              float x, float y, float z, float hp, float maxHp) {
+        word(actor) = dd1::imageBase + vtableRva;
+        word(actor + 0x40) = std::bit_cast<unsigned>(x);
+        word(actor + 0x44) = std::bit_cast<unsigned>(y);
+        word(actor + 0x48) = std::bit_cast<unsigned>(z);
+        word(actor + 0x4C) = 0xCAFE1234;
+        word(actor + 0x50) = 0;
+        word(actor + 0x54) = 0;
+        word(actor + 0x58) = 0;
+        word(actor + 0x5C) = std::bit_cast<unsigned>(1.f);
+        word(actor + 0x3DEC) = dd1::imageBase + info;
+        word(info) = dd1::imageBase + 0x1195D74;
+        word(info + 0x29C) = std::bit_cast<unsigned>(hp);
+        word(info + 0x2A0) = std::bit_cast<unsigned>(maxHp);
+    };
+
+    // 1. Archetype + nearest-distance guest pairing with SWAPPED slots (slot 0 = archB, slot 1 = archA).
+    word(0x14FA4B0) = dd1::imageBase + manager;
+    word(manager) = dd1::imageBase + 0x115BC60;
+    word(manager + 0x24) = 4;
+    word(manager + 0x30) = dd1::imageBase + entries;
+    initEnemy(actorB, infoB, archB, 15.f, 0.f, 0.f, 200.f, 200.f);
+    initEnemy(actorA, infoA, archA, 11.f, 0.f, 0.f, 120.f, 150.f);
+    initEnemy(actorA2, infoA2, archA, 25.f, 0.f, 0.f, 140.f, 150.f);
+    initEnemy(actorDead, infoDead, archA, 10.1f, 0.f, 0.f, 0.f, 150.f); // Closer than actorA, but dead!
+    word(entries + 0) = dd1::imageBase + actorB;    // Guest slot 0 has archB
+    word(entries + 4) = dd1::imageBase + actorA;    // Guest slot 1 has archA (nearer living)
+    word(entries + 8) = dd1::imageBase + actorA2;   // Guest slot 2 has archA (farther living)
+    word(entries + 12) = dd1::imageBase + actorDead; // Guest slot 3 has archA (dead, must be skipped)
+
+    constexpr ddcoop::NetId id1{0, ddcoop::ActorKind::Enemy, 1};
+    constexpr ddcoop::NetId id2{0, ddcoop::ActorKind::Enemy, 2};
+    constexpr ddcoop::NetId id3{0, ddcoop::ActorKind::Enemy, 3};
+    constexpr ddcoop::NetId idFar{0, ddcoop::ActorKind::Enemy, 4};
+
+    ddcoop::EnemySnapshotMsg snap1{};
+    snap1.enemyNetId = id1;
+    snap1.archetypeId = archA;
+    snap1.tick = 10;
+    snap1.position = {10.f, 0.f, 0.f};
+    snap1.rotation = {0.f, 0.f, 0.f, 1.f};
+    snap1.hp = 120.f;
+    snap1.maxHp = 150.f;
+    snap1.flags = 1;
+
+    ddcoop::EnemySnapshotMsg snap2{};
+    snap2.enemyNetId = id2;
+    snap2.archetypeId = archB;
+    snap2.tick = 10;
+    snap2.position = {14.f, 0.f, 0.f};
+    snap2.rotation = {0.f, 0.f, 0.f, 1.f};
+    snap2.hp = 200.f;
+    snap2.maxHp = 200.f;
+    snap2.flags = 1;
+
+    ddcoop::EnemySnapshotMsg snap3 = snap1;
+    snap3.enemyNetId = id3;
+    snap3.position = {26.f, 0.f, 0.f};
+
+    ddcoop::EnemySnapshotMsg snapFar = snap1;
+    snapFar.enemyNetId = idFar;
+    snapFar.position = {200.f, 0.f, 0.f}; // Beyond 30m pairing radius
+
+    if (!adapter.applyEnemySnapshot(snap1) || !adapter.applyEnemySnapshot(snap2) ||
+        !adapter.applyEnemySnapshot(snap3) || !adapter.applyEnemySnapshot(snapFar)) return false;
+    // id1 (slot index 1) MUST pair actorA (guest slot 1), NOT actorB (guest slot 0) and NOT actorDead.
+    // id2 (slot index 2) MUST pair actorB (guest slot 0), NOT actorA (guest slot 1).
+    // id3 MUST pair actorA2 (without stealing actorA). idFar MUST remain unpaired.
+    if (AdapterFixture::boundEnemyActor(adapter, id1) != dd1::imageBase + actorA ||
+        AdapterFixture::boundEnemyActor(adapter, id2) != dd1::imageBase + actorB ||
+        AdapterFixture::boundEnemyActor(adapter, id3) != dd1::imageBase + actorA2 ||
+        AdapterFixture::boundEnemyActor(adapter, idFar) != 0u ||
+        AdapterFixture::enemyInterpCount(adapter) != 3u) return false;
+    if (word(actorA + 0x40) != std::bit_cast<unsigned>(10.f) ||
+        word(actorB + 0x40) != std::bit_cast<unsigned>(14.f) ||
+        word(actorDead + 0x40) != std::bit_cast<unsigned>(10.1f)) return false;
+
+    // 2. Enemy interpolation: second snapshot queues in EnemyInterpolationRegistry; tick interpolates smoothly.
+    ddcoop::EnemySnapshotMsg snap1Next = snap1;
+    snap1Next.tick = 14;
+    snap1Next.position = {18.f, 0.f, 0.f};
+    if (!adapter.applyEnemySnapshot(snap1Next)) return false;
+    // Must not hard-snap immediately to 18.f on 2nd snapshot.
+    if (word(actorA + 0x40) != std::bit_cast<unsigned>(10.f)) return false;
+    // With delayTicks=3, renderTick=15.0 samples targetTick=12.0 (midpoint of tick 10 @ 10.0f and tick 14 @ 18.0f -> 14.0f).
+    adapter.tickEnemyInterpolation(15.0);
+    const float interpX = std::bit_cast<float>(word(actorA + 0x40));
+    if (!std::isfinite(interpX) || std::fabs(interpX - 14.f) > 0.05f ||
+        word(actorA + 0x4C) != 0xCAFE1234) return false;
+
+    // 3. Reliable applyEnemyKilled(NetId): zeros paired guest enemy HP cleanly and ignores unrelated enemies.
+    if (!adapter.applyEnemyKilled(id1)) return false;
+    if (std::bit_cast<float>(word(infoA + 0x29C)) != 0.f ||
+        std::bit_cast<float>(word(infoB + 0x29C)) != 200.f ||
+        std::bit_cast<float>(word(infoA2 + 0x29C)) != 140.f ||
+        AdapterFixture::boundEnemyActor(adapter, id1) != 0u ||
+        AdapterFixture::boundEnemyActor(adapter, id2) != dd1::imageBase + actorB ||
+        AdapterFixture::enemyInterpCount(adapter) != 2u ||
+        AdapterFixture::boundEnemyCount(adapter) != 2u ||
+        AdapterFixture::reverseEnemyCount(adapter) != 2u) return false;
+    // Calling applyEnemyKilled again for an unknown/already-removed ID succeeds without touching other enemies.
+    if (!adapter.applyEnemyKilled(id1) || std::bit_cast<float>(word(infoB + 0x29C)) != 200.f) return false;
+    // Invalid NetId (non-Enemy) is rejected.
+    if (adapter.applyEnemyKilled({1, ddcoop::ActorKind::Arisen, 0})) return false;
+
+    // 4. Host applyHostEnemyHitDelta: subtracts from LIVE modified HP, not stale cached snapshot HP.
+    AdapterFixture::resetEnemyCombat(adapter);
+    word(manager + 0x24) = 2;
+    initEnemy(actorA, infoA, archA, 5.f, 0.f, 0.f, 100.f, 100.f);
+    initEnemy(actorB, infoB, archB, 9.f, 0.f, 0.f, 200.f, 200.f);
+    word(entries + 0) = dd1::imageBase + actorA;
+    word(entries + 4) = dd1::imageBase + actorB;
+    std::vector<ddcoop::EnemySnapshotMsg> sampled;
+    if (!adapter.sampleHostEnemies(sampled) || sampled.size() != 2 ||
+        sampled[0].enemyNetId != id1 || sampled[0].archetypeId != archA ||
+        sampled[1].enemyNetId != id2 || sampled[1].archetypeId != archB) return false;
+    // Simulate host dealing 30 damage locally between ticks (live HP drops from 100 -> 70 while cached snapshot had 100).
+    word(infoA + 0x29C) = std::bit_cast<unsigned>(70.f);
+    float outNewHp = -1.f;
+    if (!adapter.applyHostEnemyHitDelta(id1, 25.f, outNewHp) ||
+        std::fabs(outNewHp - 45.f) > 0.01f ||
+        std::fabs(std::bit_cast<float>(word(infoA + 0x29C)) - 45.f) > 0.01f ||
+        std::fabs(std::bit_cast<float>(word(infoB + 0x29C)) - 200.f) > 0.01f) return false;
+    // Lethal clamp at 0.f and invalid/disabled fallbacks return false cleanly.
+    if (!adapter.applyHostEnemyHitDelta(id1, 80.f, outNewHp) || outNewHp != 0.f ||
+        word(infoA + 0x29C) != 0u) return false;
+    if (adapter.applyHostEnemyHitDelta(id1, -5.f, outNewHp) ||
+        adapter.applyHostEnemyHitDelta(id1, std::numeric_limits<float>::quiet_NaN(), outNewHp)) return false;
+    auto disabledCombat = adapter.features();
+    disabledCombat.combatSyncEnabled = false;
+    adapter.setFeatures(disabledCombat);
+    if (adapter.applyHostEnemyHitDelta(id2, 10.f, outNewHp) ||
+        std::fabs(std::bit_cast<float>(word(infoB + 0x29C)) - 200.f) > 0.01f) return false;
+    adapter.setFeatures(flags);
+
+    // 5. RemotePuppetStatus HP, maxHp, and downed flags.
+    const auto h = adapter.spawnPuppet({2, ddcoop::ActorKind::Arisen, "PawnBuddy"}, ddcoop::LocalEngineSlot::E2_SupportPawn1);
+    if (!h) return false;
+    ddcoop::ActorStateSample st{};
+    st.flags = 1;
+    st.position = {3.f, 0.f, 0.f};
+    st.rotation = {0.f, 0.f, 0.f, 1.f};
+    st.hp = 420.f;
+    st.maxHp = 1000.f;
+    adapter.applyState(h, st);
+    auto ws = adapter.worldStatus();
+    if (ws.remotePuppets.size() != 1 || ws.remotePuppets[0].hp != 420.f ||
+        ws.remotePuppets[0].maxHp != 1000.f || ws.remotePuppets[0].downed) {
+        adapter.despawnPuppet(h);
+        return false;
+    }
+    st.hp = 0.f;
+    adapter.applyState(h, st);
+    ws = adapter.worldStatus();
+    adapter.despawnPuppet(h);
+    if (ws.remotePuppets.size() != 1 || ws.remotePuppets[0].hp != 0.f ||
+        ws.remotePuppets[0].maxHp != 1000.f || !ws.remotePuppets[0].downed) return false;
+
+    return true;
+}
+
 bool progressionTest(dd1::Dd1CoopAdapter& adapter) {
+    const auto prevFeatures = adapter.features();
+    auto combatFeatures = prevFeatures;
+    combatFeatures.combatSyncEnabled = true;
+    adapter.setFeatures(combatFeatures);
+    struct RestoreFeatures {
+        dd1::Dd1CoopAdapter& adapter;
+        dd1::Dd1FeatureFlags flags;
+        ~RestoreFeatures() { adapter.setFeatures(flags); }
+    } restoreFeatures{adapter, prevFeatures};
     constexpr unsigned arisen = sysRva + 0xA76D0;
     auto& xp = word(arisen + 0x2C4);
     auto& dcp = word(arisen + 0x344);
@@ -792,8 +1093,98 @@ __declspec(noinline) void __fastcall fixtureUpload(void* self, void*) {
 __declspec(noinline) void __stdcall fixturePayload(void* data) {
     if (data == &payloadCalls) ++payloadCalls;
 }
+std::array<unsigned, 4> actorUpdates{};
+constexpr auto nativeX = std::bit_cast<unsigned>(-42.f);
 __declspec(noinline) void __fastcall fixtureUpdate(void* self, void*) {
     if (self == &updateCalls) ++updateCalls;
+    for (unsigned i = 1; i < actorUpdates.size(); ++i) {
+        if (reinterpret_cast<std::uintptr_t>(self) != dd1::imageBase + actorRva(i)) continue;
+        ++actorUpdates[i];
+        // Simulate native movement so a pre-update override cannot pass.
+        word(actorRva(i) + 0x40) = nativeX;
+        word(actorRva(i) + 0x54) = 0;
+    }
+}
+
+void updatePawn(unsigned slot) {
+    fixtureUpdate(reinterpret_cast<void*>(dd1::imageBase + actorRva(slot)), nullptr);
+}
+
+bool puppetUpdateTest(dd1::Dd1CoopAdapter& adapter) {
+    const auto before = actorUpdates;
+    const auto suppressed = dd1::dd1_hooks::telemetry().aiSuppressedTicks;
+    if (!adapter.parkMainPawn(true)) return false;
+    updatePawn(1);
+    ddcoop::ActorStateSample sample{};
+    sample.flags = 1;
+    sample.position.x = 12.f;
+    sample.rotation = {0.f, 1.f, 0.f, 0.f};
+    for (unsigned i : {2u, 3u}) {
+        using Slot = ddcoop::LocalEngineSlot;
+        const auto slot = i == 2 ? Slot::E2_SupportPawn1 : Slot::E3_SupportPawn2;
+        const auto handle = adapter.spawnPuppet({}, slot);
+        if (!handle) return false;
+        adapter.applyState(handle, sample);
+        updatePawn(i);
+        adapter.despawnPuppet(handle);
+        if (actorUpdates[i] != before[i] + 1 || word(actorRva(i) + 0x40) != std::bit_cast<unsigned>(12.f) ||
+            word(actorRva(i) + 0x54) != std::bit_cast<unsigned>(1.f) || word(actorRva(i) + 0x4C) != 0x12345678)
+            return false;
+    }
+    return adapter.parkMainPawn(false) && actorUpdates[1] == before[1] &&
+           dd1::dd1_hooks::telemetry().aiSuppressedTicks == suppressed + 1;
+}
+
+bool stageMismatchTest(dd1::Dd1CoopAdapter& adapter) {
+    const auto handle = adapter.spawnPuppet({}, ddcoop::LocalEngineSlot::E2_SupportPawn1);
+    if (!handle) return false;
+    auto& stage = word(sysRva + 0x34);
+    const auto saved = stage;
+    stage = 37;
+    ddcoop::ActorStateSample sample{};
+    sample.flags = 1;
+    sample.areaId = stage;
+    sample.position.x = 16.f;
+    adapter.applyState(handle, sample);
+    const auto bound = adapter.worldStatus();
+    sample.areaId = 38;
+    sample.position.x = 900.f;
+    adapter.applyState(handle, sample);
+    const auto rejected = adapter.worldStatus();
+    const auto x = word(actorRva(2) + 0x40);
+    updatePawn(2);
+    stage = saved;
+    adapter.despawnPuppet(handle);
+    return bound.local.areaId == 37 && bound.remotePuppets.size() == 1 &&
+           bound.remotePuppets[0].bindingState == dd1::BindingState::Bound &&
+           rejected.localStageNo == 37 && rejected.remotePuppets.size() == 1 &&
+           rejected.remotePuppets[0].stageNo == 38 &&
+           rejected.remotePuppets[0].bindingState == dd1::BindingState::DifferentArea &&
+           rejected.liveTransformWrites == bound.liveTransformWrites &&
+           x == std::bit_cast<unsigned>(16.f) && word(actorRva(2) + 0x40) == nativeX;
+}
+
+bool missingSupportTest(dd1::Dd1CoopAdapter& adapter) {
+    const auto handle = adapter.spawnPuppet({}, ddcoop::LocalEngineSlot::E2_SupportPawn1);
+    if (!handle) return false;
+    ddcoop::ActorStateSample sample{};
+    sample.flags = 1;
+    sample.position.x = 6.f;
+    adapter.applyState(handle, sample);
+    const auto before = adapter.worldStatus();
+    auto& support = word(0x2000 + 0x9A4);
+    const auto saved = support;
+    support = 0;
+    sample.position.x = 41.f;
+    adapter.applyState(handle, sample);
+    const auto missing = adapter.worldStatus();
+    support = saved;
+    updatePawn(2); // Reusing the old address must not resurrect its override.
+    adapter.despawnPuppet(handle);
+    return before.remotePuppets.size() == 1 && before.remotePuppets[0].bindingState == dd1::BindingState::Bound &&
+           missing.supportPawnsCount == 1 && missing.remotePuppets.size() == 1 &&
+           missing.remotePuppets[0].bindingState == dd1::BindingState::MissingSupportPawn &&
+           missing.liveTransformWrites == before.liveTransformWrites && word(actorRva(2) + 0x40) == nativeX;
 }
 
 // The native update replaces last frame's bits. Seed other game-owned bits
@@ -959,20 +1350,22 @@ bool combatTest(std::array<Guest, 3>& guests, dd1::Dd1CoopAdapter& adapter) {
         peer.reward.gold != 100 || peer.loot.lootTableId != 1 || peer.loot.position.x != 2.f ||
         peer.loot.eventId != peer.reward.eventId + 1 || !dd1::AdapterFixture::hasLoot(adapter, peer.loot.eventId))
         return false;
+    // Wait for each throttled combat sample so rapid roster changes cannot
+    // bypass the disappearance and teleport checks between two ticks.
+    const auto observed = [&] { return dd1::AdapterFixture::hostObservedEnemy(adapter); };
     word(0x5024) = 0;
-    pump(); // A corpse or despawned enemy leaving the manager must NOT emit fake rewards.
+    if (!until([&] { return !observed(); })) return false;
     word(0x5024) = 1;
     word(enemy + 0x3DEC) = 0;
-    pump();
+    if (!until(observed)) return false;
     word(0x5024) = 0;
-    pump();
+    if (!until([&] { return !observed(); })) return false;
     // Only observed HP > 0 -> <= 0 counts as a kill; despawning must pay 0.
     word(0x5024) = 1;
-    pump();
+    if (!until(observed)) return false;
     word(0x5024) = 0;
     word(actorRva(0) + 0x40) = std::bit_cast<unsigned>(82.f);
-    pump();
-    pump();
+    if (!until([&] { return dd1::AdapterFixture::combatReset(adapter); })) return false;
     word(actorRva(0) + 0x40) = std::bit_cast<unsigned>(1.25f);
     word(actorRva(0) + 0x380) = word(actorRva(0) + 0x384) = 0;
     word(0x14FA4B0) = word(0x6000) = word(enemy + 0x40) = word(enemy + 0x5C) = 0;
@@ -1017,7 +1410,9 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
         !has("\"dinputKeyboardSeen\":false") || !has("\"sKeyboardSeen\":false") ||
         !has("\"sAppActive\":false")) return false;
     for (const auto* key : {"liveMotionWrites", "profilesApplied", "enemySnapshotsSent", "enemySnapshotsReceived",
-                            "hitsApplied", "climbStatesApplied", "lootDropsApplied", "questsSynced"})
+                            "hitsApplied", "climbStatesApplied", "lootDropsApplied", "questsSynced",
+                            "enemyDeathsApplied", "itemPickupsApplied", "rewardDupsApplied",
+                            "worldStatesApplied", "dialogueEventsApplied"})
         if (!has(std::string("\"") + key + "\":0")) return false;
     nativeCalls();
     if (uploadCalls != 1 || payloadCalls != 1 || updateCalls != 1 || !callSave()) return false;
@@ -1183,8 +1578,9 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
     submit(host);
     fixtureCallback();
     if (!has("\"transportMode\":\"udp\"") || !has("\"state\":\"Active\"")) return false;
-    hooks::setSuppressedActors(0, reinterpret_cast<std::uintptr_t>(&updateCalls), 0);
+    hooks::setSuppressedMain(reinterpret_cast<std::uintptr_t>(&updateCalls));
     nativeCalls();
+    hooks::setSuppressedMain(0);
     const auto h = hooks::telemetry();
     if (uploadCalls != 1 || payloadCalls != 1 || updateCalls != 1 ||
         h.blockedRiftUploads != 2 || h.riftObserveCount != 4 || h.aiSuppressedTicks != 1) return false;
@@ -1214,7 +1610,7 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
     if (!has("\"saveWriteInProgress\":false") || !has("\"saveSanitizerPhase\":\"Idle\"") ||
         !has("\"saveObserveCount\":3") || !has("\"backupVerifiedReal\":false")) return false;
     std::array<Guest, 3> guests;
-    for (unsigned slot : {2u, 3u}) word(actorRva(slot) + 0x380) = dd1::imageBase + 0x1195D74;
+    for (unsigned slot : {2u, 3u}) setupMotion(slot, 123);
     // In 4P the session seats are P1, P4, P2, P3. P3 occupies X on the host.
     guests[1].position = {-10.75f, 0.f, 0.f};
     const auto waitFor = [&](const std::string& field, bool requireWrites = false) {
@@ -1352,7 +1748,8 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
         !has("\"directionCue\":\"[Left 12m]\"") || !has("\"audibleVoiceCount\":0")) return false;
     if (!combatTest(guests, adapter)) return false;
     submit("status");
-    if (!has("\"rewardsApplied\":1") || !has("\"lootDropsApplied\":1") || !has("\"hitsApplied\":1")) return false;
+    if (!has("\"rewardsApplied\":1") || !has("\"lootDropsApplied\":1") || !has("\"hitsApplied\":1") ||
+        !has("\"enemyDeathsApplied\":1")) return false;
     std::puts("PASS 4P lethal hit, parked Cmc1 and Arisen saturation, loot, disappearance and teleport guard");
     guests.back().runner->stop(GetTickCount64());
     if (!waitFor("\"activeHumanCount\":3") || !has("\"spawnedPuppets\":2") ||
@@ -1509,18 +1906,26 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
     word(0x5030) = dd1::imageBase + 0x6000;
     word(0x6000) = dd1::imageBase + 0x7000;
     word(0x705C) = std::bit_cast<unsigned>(1.f);
+    // Automatic voice checks run every 250 ms. Pump until the next grant or timeout.
+    const auto waitForSubtitles = [&](size_t count) {
+        const auto deadline = GetTickCount64() + 1500;
+        do {
+            fixtureCallback();
+            auto view = runtime.overlaySnapshot();
+            if (view.subtitles.size() >= count || GetTickCount64() >= deadline) return view;
+            Sleep(5);
+        } while (true);
+    };
     volatile auto& hp = word(sysRva + 0xA76D0 + 0x29C);
     hp = std::bit_cast<unsigned>(30.f);
-    fixtureCallback();
-    const auto atThreshold = runtime.overlaySnapshot();
+    const auto atThreshold = waitForSubtitles(1);
     if (atThreshold.subtitles.size() != 1 ||
         atThreshold.subtitles.front().trigger != ddcoop::VoiceTriggerClass::CombatCallout) {
         std::puts("FAIL combat edge at 30 percent HP");
         return false;
     }
     hp = std::bit_cast<unsigned>(29.f);
-    fixtureCallback();
-    const auto automatic = runtime.overlaySnapshot();
+    const auto automatic = waitForSubtitles(2);
     hp = std::bit_cast<unsigned>(37.f);
     word(0x6000) = 0;
     fixtureCallback();
@@ -1589,7 +1994,8 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
     const auto lobby = runtime.overlaySnapshot();
     if (lobby.transportMode != "steam" || lobby.steamState != "in_lobby" || lobby.steamLobbyId != mock::room ||
         lobby.steamMembersCount != 2 || lobby.state != "Active" || lobby.pendingInviteLobbyId != mock::room + 1 ||
-        steam.metadata["dd_coop_ver"] != "1" || !steam.connected.contains(mock::buddy)) return false;
+        steam.metadata["version"] != "2" || steam.metadata["dd_coop_ver"] != "2" ||
+        !steam.connected.contains(mock::buddy)) return false;
     if (!sendUi("invite_steam", false) || steam.invites != 1) return false;
     steam.roster = {mock::me};
     steam.emit(mock::LobbyChatUpdate{mock::room, mock::buddy, mock::buddy, 2});
@@ -1650,10 +2056,20 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
                    word(actorRva(2) + 0x5C) == std::bit_cast<unsigned>(0.8f);
         })) return false;
     std::puts("PASS hidden and invalid samples rejected, non-unit quaternion normalized");
+    if (!onTick([&] { return puppetUpdateTest(adapter); })) return false;
+    std::puts("PASS uCmc slot 8 updates visible puppets before pose override and skips parked Main Pawn");
+    if (!onTick([&] { return stageMismatchTest(adapter); })) return false;
+    std::puts("PASS DifferentArea blocks teleport and clears the previous pose override");
+    if (!onTick([&] { return missingSupportTest(adapter); })) return false;
+    std::puts("PASS missing uCmc[2] reports MissingSupportPawn and clears the previous pose override");
     if (!onTick([&] { return motionTest(adapter); })) return false;
     std::puts("PASS motion vptr, bounded per-slot velocity, locomotion, E2/E3 flags, deduplication and X isolation");
+    if (!onTick([&] { return motionBoundsTest(adapter); })) return false;
+    std::puts("PASS cMotion hasMotion bounds and null entries, setMotionNo flags and time copy");
     if (!onTick([&] { return profileTest(adapter); })) return false;
     std::puts("PASS DD1P profile bounds, both rental tails, repeated saves and despawn restore");
+    if (!onTick([&] { return metadataProfileTest(adapter); })) return false;
+    std::puts("PASS metadata-only DD1P retains gear IDs above 0xFFFF without editing native records");
     // C1 regression: save during player-actor replacement with an active DD1P edit must restore canonical bytes.
     {
         constexpr unsigned cmc2App = mainRva + 0x1660 + 0x24;
@@ -1687,6 +2103,8 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
     std::puts("PASS C1 regression: save during player replacement restores active DD1P edit");
     if (!onTick([&] { return enemyTest(adapter); })) return false;
     std::puts("PASS enemy slot validation, pose lanes, damage mirror and attached climb positioning");
+    if (!onTick([&] { return wave2EnemyAndHudTest(adapter); })) return false;
+    std::puts("PASS Wave 2 archetype+distance pairing, enemy interpolation, applyEnemyKilled, live host hit delta and HUD HP/downed");
     if (!onTick([&] { return progressionTest(adapter); })) return false;
     std::puts("PASS reward preflight, saturated Arisen and parked Cmc1 credits, loot and quest stages");
     // A different live identity in a controlled slot must never be overwritten.
@@ -1833,6 +2251,10 @@ bool runtimeTest(const wchar_t* executable, const std::filesystem::path& root) {
         config.playerName = "Arisen";
         config.pawnName = "Rook";
         config.audioVoiceEnabled = true;
+        config.nativeMotionWrites = true;
+        config.nativeAppearanceWrites = true;
+        config.enemySyncEnabled = true;
+        config.combatSyncEnabled = true;
         if (!ddcoop::platform::saveCoopUserConfig(dir / "dd1_coop_config.json", config)) return false;
         dd1::Dd1CoopRuntime runtime(adapter, log, dir);
         fixtureRuntime = &runtime;

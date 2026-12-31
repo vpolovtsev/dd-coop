@@ -28,6 +28,11 @@ struct ActorStateSample {
     float stamina{0.0f};
     float maxStamina{0.0f};
     uint8_t flags{0};
+    MotionSample fullBody{};
+    MotionSample upperBody{};
+    uint16_t vocationId{0};
+    uint16_t motionSeq{0};
+    uint32_t areaId{0};
 };
 
 class IGameAdapter {
@@ -58,9 +63,15 @@ public:
     virtual bool applyRemoteProfile(ActorHandle /*handle*/, const CharacterProfileMsg& /*profile*/) { return true; }
     virtual bool sampleHostEnemies(std::vector<EnemySnapshotMsg>& /*out*/) { return false; }
     virtual bool applyEnemySnapshot(const EnemySnapshotMsg& /*snap*/) { return true; }
+    virtual bool applyHostEnemyHitDelta(NetId /*enemyNetId*/, float /*damage*/, float& /*outNewHp*/) { return false; }
     virtual bool applyDamageApplied(const DamageAppliedMsg& /*dmg*/) { return true; }
+    virtual bool applyEnemyKilled(NetId /*enemyNetId*/) { return true; }
     virtual bool applyClimbState(ActorHandle /*climberHandle*/, const ClimbStateMsg& /*climb*/) { return true; }
     virtual std::optional<uint32_t> localQuestStage(uint32_t /*questId*/) const { return std::nullopt; }
+    virtual bool applyWorldState(const WorldStateSyncMsg& /*state*/) { return true; }
+    virtual bool applyDialogueEvent(const DialogueEventMsg& /*event*/) { return true; }
+    virtual bool applyDuplicatedItemPickup(const ItemPickupDupMsg& /*pickup*/) { return true; }
+    virtual bool applyDuplicatedReward(const RewardDupMsg& /*reward*/) { return true; }
 };
 
 } // namespace ddcoop

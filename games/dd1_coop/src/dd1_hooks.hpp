@@ -83,7 +83,15 @@ void setSaveMode(ddcoop::SaveMode mode) noexcept;
 inline void setSaveSanitized(bool sanitized) noexcept {
     setSaveMode(sanitized ? ddcoop::SaveMode::CoopIndividualSanitized : ddcoop::SaveMode::VanillaSinglePlayer);
 }
-void setSuppressedActors(std::uintptr_t main, std::uintptr_t first, std::uintptr_t second) noexcept;
+void setSuppressedMain(std::uintptr_t main) noexcept;
+struct PuppetPoseOverride {
+    std::uintptr_t actor{};
+    ddcoop::Vec3 pos{};
+    ddcoop::Quat rot{};
+    bool active{};
+};
+void setPuppetPose(unsigned index, const PuppetPoseOverride& pose) noexcept;
+void clearPuppetPoses() noexcept;
 #ifdef DD1_SIG_TEST
 inline std::function<void()> fixtureTick;
 bool installFixtures(HookManager&, const Log&, Dd1CoopRuntime&, const std::array<void*, 6>& entries);

@@ -164,11 +164,17 @@ std::optional<CoopUserConfig> loadCoopUserConfig(const std::filesystem::path& pa
                 else if (key == "liveSaveDir") cfg.liveSaveDir = std::move(value);
                 else if (key == "playerName") cfg.playerName = std::move(value);
                 else if (key == "pawnName") cfg.pawnName = std::move(value);
-            } else if (key == "hostSpeaksIn3P" || key == "audioVoiceEnabled") {
+            } else if (key == "hostSpeaksIn3P" || key == "audioVoiceEnabled" ||
+                       key == "nativeMotionWrites" || key == "nativeAppearanceWrites" ||
+                       key == "enemySyncEnabled" || key == "combatSyncEnabled") {
                 bool value{};
                 if (!parseJsonBool(text, i, value)) return std::nullopt;
                 if (key == "hostSpeaksIn3P") cfg.hostSpeaksIn3P = value;
-                else cfg.audioVoiceEnabled = value;
+                else if (key == "audioVoiceEnabled") cfg.audioVoiceEnabled = value;
+                else if (key == "nativeMotionWrites") cfg.nativeMotionWrites = value;
+                else if (key == "nativeAppearanceWrites") cfg.nativeAppearanceWrites = value;
+                else if (key == "enemySyncEnabled") cfg.enemySyncEnabled = value;
+                else cfg.combatSyncEnabled = value;
             } else {
                 // Unknown keys are rejected only if malformed (allow forward-compatible strings/bools).
                 if (i < text.size() && text[i] == '"') {
@@ -210,6 +216,10 @@ bool saveCoopUserConfig(const std::filesystem::path& path, const CoopUserConfig&
         writeJsonString(out, cfg.pawnName);
         out << ",\n  \"hostSpeaksIn3P\": " << (cfg.hostSpeaksIn3P ? "true" : "false");
         out << ",\n  \"audioVoiceEnabled\": " << (cfg.audioVoiceEnabled ? "true" : "false");
+        if (cfg.nativeMotionWrites) out << ",\n  \"nativeMotionWrites\": true";
+        if (cfg.nativeAppearanceWrites) out << ",\n  \"nativeAppearanceWrites\": true";
+        if (cfg.enemySyncEnabled) out << ",\n  \"enemySyncEnabled\": true";
+        if (cfg.combatSyncEnabled) out << ",\n  \"combatSyncEnabled\": true";
         out << "\n}\n";
 
         const auto bytes = out.str();

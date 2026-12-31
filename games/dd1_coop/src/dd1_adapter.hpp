@@ -3,6 +3,7 @@
 #include "dd1_probe.hpp"
 #include "ddcoop/game_adapter.hpp"
 #include "ddcoop/platform/spatial_voice.hpp"
+#include "ddcoop/replication.hpp"
 #include "ddcoop/save_guard.hpp"
 #include "ddcoop/transport.hpp"
 
@@ -15,6 +16,24 @@
 #include <vector>
 
 namespace dd1 {
+struct Dd1FeatureFlags {
+    bool nativeMotionWrites{}, nativeAppearanceWrites{}, enemySyncEnabled{}, combatSyncEnabled{};
+};
+
+enum class BindingState { WaitingForPose, Bound, MissingSupportPawn, DifferentArea };
+struct RemotePuppetStatus {
+    std::string displayName;
+    BindingState bindingState{};
+    std::uint32_t stageNo{};
+    float distanceMeters{};
+    float hp{};
+    float maxHp{};
+    bool downed{};
+};
+
+// Called after the native update, independently of the session lock and frame cache.
+bool writeSupportPose(unsigned index, std::uintptr_t actor, ddcoop::Vec3 pos, ddcoop::Quat rot) noexcept;
+
 // Optional, non-owning Steam binding.
 struct SteamBinding {
     ddcoop::ITransport* transport{};
@@ -32,6 +51,10 @@ public:
     }
     bool managersReady() const noexcept { return verified_ && probe_.managersReady(); }
     bool atSafePoint() const override;
+    void beginFrameCache() noexcept;
+    void endFrameCache() noexcept;
+    void setFeatures(Dd1FeatureFlags flags) noexcept { features_ = flags; }
+    const Dd1FeatureFlags& features() const noexcept { return features_; }
 
     ddcoop::ActorHandle spawnPuppet(const ddcoop::CharacterProfileMsg&,
                                     ddcoop::LocalEngineSlot) override;
@@ -42,8 +65,11 @@ public:
     bool applyRemoteProfile(ddcoop::ActorHandle, const ddcoop::CharacterProfileMsg&) override;
     bool sampleHostEnemies(std::vector<ddcoop::EnemySnapshotMsg>&) override;
     bool applyEnemySnapshot(const ddcoop::EnemySnapshotMsg&) override;
+    bool applyHostEnemyHitDelta(ddcoop::NetId enemyNetId, float damage, float& outNewHp) override;
     bool applyDamageApplied(const ddcoop::DamageAppliedMsg&) override;
+    bool applyEnemyKilled(ddcoop::NetId enemyNetId) override;
     bool applyClimbState(ddcoop::ActorHandle, const ddcoop::ClimbStateMsg&) override;
+    void tickEnemyInterpolation(double renderTick);
     struct CombatTickSample {
         struct Kill { ddcoop::NetId id; float maxHp; ddcoop::Vec3 position; };
         struct Hit { ddcoop::NetId id; float damage; ddcoop::Vec3 position; };
@@ -56,6 +82,8 @@ public:
     void refreshSuppression() noexcept;
     struct WorldStatus {
         ddcoop::ActorStateSample local{};
+        std::uint32_t localStageNo{};
+        std::vector<RemotePuppetStatus> remotePuppets;
         bool mainPawnPresent{}, mainPawnParkedLive{};
         unsigned supportPawnsCount{};
         std::uint64_t liveTransformWrites{};
@@ -101,6 +129,9 @@ private:
         ddcoop::ActorHandle handle{};
         ddcoop::ActorStateSample state{};
         ddcoop::CharacterProfileMsg profile{};
+        BindingState bindingState{};
+        std::uintptr_t boundActor{};
+        float distanceMeters{};
         std::uintptr_t motionActor{};
         std::uint16_t lastAppliedMotion{};
         bool climbing{};
@@ -108,6 +139,9 @@ private:
         ddcoop::Vec3 climbOffset{};
     };
     std::array<Puppet, 3> puppets_{}; // E2, E3, logical X (never a fifth native seat)
+    Dd1FeatureFlags features_{};
+    void unbind(unsigned index, BindingState reason) noexcept;
+    bool acceptPose(unsigned index, ddcoop::Vec3 position, std::uint32_t area);
     mutable std::mutex audioMutex_;
     ddcoop::VoiceSubtitleFeed subtitleFeed_;
     ddcoop::platform::SpatialVoicePlayer spatialVoice_;
@@ -123,7 +157,7 @@ private:
         ddcoop::Vec3 position{}, velocity{};
     };
     std::array<Movement, 2> movement_{};
-    // Enemy NetIds are one-based manager slots. Keep all pointers local to the adapter.
+    // Host Enemy NetIds are one-based manager slots; guest enemies pair by uEnemy vtable RVA + nearest distance.
     static constexpr unsigned enemyLimit = 32;
     struct HostEnemy {
         std::uintptr_t actor{};
@@ -131,15 +165,24 @@ private:
         ddcoop::Vec3 lastPos{};
         bool hadHp{};
     };
+    struct BoundEnemy {
+        std::uintptr_t actor{};
+        std::uint32_t archetypeId{};
+        std::optional<float> prevObservedGuestHp;
+        std::optional<float> lastSyncedHp;
+        bool syncedLethal{};
+        bool nativeKillObserved{};
+        bool hasAppliedFirstPose{};
+    };
     std::array<HostEnemy, enemyLimit> prevHostEnemies_{};
-    std::array<bool, enemyLimit> syncedLethal_{};
-    std::array<bool, enemyLimit> nativeKillObserved_{};
-    std::array<std::optional<float>, enemyLimit> prevObservedGuestHp_{}, lastSyncedEnemyHp_{};
     std::optional<ddcoop::Vec3> lastPlayerPos_;
     std::uintptr_t lastEnemyManager_{};
-    std::array<std::uintptr_t, enemyLimit> enemySlots_{};
+    std::unordered_map<ddcoop::NetId, BoundEnemy, ddcoop::NetIdHash> boundEnemies_;
+    std::unordered_map<std::uintptr_t, ddcoop::NetId> actorToEnemyNetId_;
+    ddcoop::EnemyInterpolationRegistry enemyInterp_{3, ddcoop::EnemyInterpolationRegistry::kDefaultMaxEnemies, 32};
     void resetCombat() noexcept;
-    void bindEnemy(unsigned i, std::uintptr_t actor) noexcept;
+    void bindEnemy(ddcoop::NetId id, std::uintptr_t actor, std::uint32_t archetypeId);
+    void unbindEnemy(ddcoop::NetId id) noexcept;
     std::unordered_map<ddcoop::NetId, ddcoop::EnemySnapshotMsg, ddcoop::NetIdHash> mirroredEnemies_;
     std::deque<ddcoop::InstancedLootRoll> lootJournal_;
     std::unordered_map<std::uint32_t, std::uint32_t> questStages_;

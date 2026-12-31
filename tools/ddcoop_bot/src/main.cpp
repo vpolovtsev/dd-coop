@@ -62,6 +62,7 @@ struct BotOptions {
     uint64_t reconnectAfterMs{0};
     uint64_t durationMs{15000};
     bool crashStayAlive{false};
+    uint32_t simPeers{0};
 };
 
 void printUsage() {
@@ -69,8 +70,8 @@ void printUsage() {
               << "  ddcoop_bot --role host|guest --port <p> [--host-port <hp>] --player-id <id>\n"
               << "             --name <name> --pawn-name <pname> --pawn-voice <vid>\n"
               << "             [--game dd1|dd2] [--fault-loss <f>] [--fault-latency <ms>] [--fault-jitter <ms>]\n"
-              << "             [--fault-reorder <f>] [--fault-dup <f>] [--scenario soak4p|live_peer|combat_loot_soak]\n"
-              << "             [--expected-players <n>] [--ready-file <path>] [--result-file <path>]\n"
+              << "             [--fault-reorder <f>] [--fault-dup <f>] [--scenario soak4p|live_peer|combat_loot_soak|friend_guest|friend_host]\n"
+              << "             [--expected-players <n>] [--sim-peers <0..2>] [--ready-file <path>] [--result-file <path>]\n"
               << "             [--token-out-file <path>] [--status-file <path>] [--stop-file <path>]\n"
               << "             [--reconnect-token <tok>] [--expect-reconnect] [--crash-stay-alive]\n"
               << "             [--leave-after-ms <ms>] [--reconnect-after-ms <ms>] [--duration-ms <ms>]\n";
@@ -1380,7 +1381,7 @@ int runGuest(const BotOptions& opts) {
     {
         HelloMsg hello{};
         hello.build.game = GameId::DD2;
-        hello.build.modVersion = 1;
+        hello.build.modVersion = GameBuildId{}.modVersion;
         hello.playerName = opts.name;
         hello.versionTag = "0.1.0";
         hello.reconnectToken = opts.reconnectToken;
@@ -1922,7 +1923,7 @@ int runLivePeerGuest(const BotOptions& opts) {
             if (!fromHex(expectedHex, hello.build.exeSha256)) {
                 errors.push_back("Failed to parse expected executable SHA-256");
             }
-            hello.build.modVersion = 1u;
+            hello.build.modVersion = GameBuildId{}.modVersion;
             hello.playerName = opts.name;
             hello.versionTag = "dd-coop";
             hello.reconnectToken = opts.reconnectToken;
@@ -2325,7 +2326,7 @@ public:
     BotAdapter(bool isHost, PlayerId localPlayerId, GameId game, std::string name, std::string pawnName)
         : isHost_(isHost),
           localPlayerId_(localPlayerId),
-          build_{game, {}, 1},
+          build_{game, {}, GameBuildId{}.modVersion},
           name_(std::move(name)),
           pawnName_(std::move(pawnName)) {
         if (isHost_) {
@@ -2663,7 +2664,7 @@ int runCombatLootSoak(const BotOptions& opts) {
     BotAdapter adapter(opts.isHost, hintPlayerId, opts.game, opts.name, opts.pawnName);
     SessionRunnerConfig cfg{};
     cfg.isHost = opts.isHost;
-    cfg.build = GameBuildId{opts.game, {}, 1};
+    cfg.build = GameBuildId{opts.game, {}, GameBuildId{}.modVersion};
     cfg.requestedPlayerId = hintPlayerId;
     cfg.hostPeerId = hostPeer;
     cfg.playerName = opts.name;
@@ -2890,6 +2891,1000 @@ int runCombatLootSoak(const BotOptions& opts) {
     return errors.empty() ? 0 : 1;
 }
 
+GameBuildId makeVerifiedGameBuild(GameId game, std::vector<std::string>& errors) {
+    GameBuildId build{};
+    build.game = game;
+    build.modVersion = GameBuildId{}.modVersion;
+    const std::string_view expectedHex =
+        (game == GameId::DD1_DarkArisen) ? kDd1ExpectedExeSha256Hex : kDd2ExpectedExeSha256Hex;
+    if (!fromHex(expectedHex, build.exeSha256)) {
+        errors.push_back("Failed to parse expected executable SHA-256");
+    }
+    return build;
+}
+
+struct Dd2FriendAppearanceBlob {
+    char tag[4]{'D', 'D', '2', 'M'};
+    uint32_t version{1};
+    std::array<uint32_t, 40> styles{};
+    uint32_t visor{0};
+    uint32_t right{0};
+    uint32_t left{0};
+    uint32_t charaId{0};
+};
+static_assert(sizeof(Dd2FriendAppearanceBlob) == 184 && std::is_trivially_copyable_v<Dd2FriendAppearanceBlob>);
+
+struct Dd1FriendPodPatchHeader {
+    char magic[4]{'D', 'D', '1', 'P'};
+    uint16_t offset{0x24};
+    uint16_t length{40};
+};
+static_assert(sizeof(Dd1FriendPodPatchHeader) == 8 && std::is_trivially_copyable_v<Dd1FriendPodPatchHeader>);
+
+std::vector<std::byte> makeValidGameAppearanceBlob(
+    GameId game,
+    PlayerId playerId,
+    uint32_t rightEquipId,
+    uint32_t leftEquipId) {
+    if (game == GameId::DD1_DarkArisen) {
+        Dd1FriendPodPatchHeader header{};
+        std::array<uint32_t, 10> appearance{};
+        appearance.fill(UINT32_MAX);
+        std::vector<std::byte> blob(sizeof(header) + sizeof(appearance));
+        std::memcpy(blob.data(), &header, sizeof(header));
+        std::memcpy(blob.data() + sizeof(header), appearance.data(), sizeof(appearance));
+        return blob;
+    }
+    // For DD2, avoid sending synthetic all-zero style/weapon enums that fail live enum validation.
+    (void)playerId;
+    (void)rightEquipId;
+    (void)leftEquipId;
+    return {};
+}
+
+class FriendBotAdapter final : public IGameAdapter {
+public:
+    FriendBotAdapter(
+        bool isHost,
+        PlayerId localPlayerId,
+        GameBuildId build,
+        std::string name,
+        std::string pawnName)
+        : isHost_(isHost),
+          localPlayerId_(localPlayerId),
+          build_(build),
+          name_(std::move(name)),
+          pawnName_(std::move(pawnName)) {
+        if (isHost_) {
+            spawnNextHostEnemy(Vec3{45.0f, 0.0f, 50.0f});
+        }
+    }
+
+    void setElapsedMs(uint64_t elapsedMs) noexcept { elapsedMs_ = elapsedMs; }
+    void setLocalPlayerId(PlayerId id) noexcept {
+        if (id != kInvalidPlayerId) localPlayerId_ = id;
+    }
+
+    GameBuildId build() const override { return build_; }
+    bool isBuildVerified() const override { return true; }
+    bool atSafePoint() const override { return true; }
+
+    ActorHandle spawnPuppet(const CharacterProfileMsg& desc, LocalEngineSlot seat) override {
+        (void)seat;
+        const ActorHandle h = nextHandle_++;
+        activePuppets_[h] = PuppetMeta{desc.playerId, desc.kind};
+        return h;
+    }
+
+    void despawnPuppet(ActorHandle handle) override {
+        activePuppets_.erase(handle);
+    }
+
+    void applyState(ActorHandle handle, const ActorStateSample& state) override {
+        ++snapshotsApplied_;
+        const auto it = activePuppets_.find(handle);
+        const bool isPrimaryRemote =
+            (it != activePuppets_.end()) &&
+            (it->second.kind == ActorKind::Arisen) &&
+            (isHost_ ? (it->second.playerId >= 2u) : (it->second.playerId == 1u));
+        if (isPrimaryRemote && isFiniteVec3(state.position) && isNonZeroVec3(state.position)) {
+            if (!hasAnchor_) {
+                hasAnchor_ = true;
+                firstAnchorPos_ = state.position;
+            }
+            anchorPos_ = state.position;
+            lastAnchorPos_ = state.position;
+            if (state.areaId != 0) anchorAreaId_ = state.areaId;
+        }
+    }
+
+    ActorStateSample sampleLocal(NetId id) override {
+        ActorStateSample s{};
+        if (id.kind == ActorKind::Enemy) {
+            const auto it = hostEnemies_.find(id);
+            if (it != hostEnemies_.end()) {
+                s.position = it->second.position;
+                s.hp = it->second.hp;
+                s.maxHp = it->second.maxHp;
+                s.flags = it->second.flags;
+                s.fullBody = it->second.fullBody;
+            }
+            return s;
+        }
+
+        const float tSec = static_cast<float>(elapsedMs_) * 0.001f;
+        const float rolePhase = (id.kind == ActorKind::MainPawn) ? 0.85f : 0.0f;
+        const float radius = (id.kind == ActorKind::MainPawn) ? 3.5f : (2.2f + 0.4f * static_cast<float>(id.ownerPlayerId));
+        const float theta = tSec * 0.9f + static_cast<float>(id.ownerPlayerId) * 1.57f + rolePhase;
+        const float vx = -radius * 0.9f * std::sin(theta);
+        const float vz = radius * 0.9f * std::cos(theta);
+        const float yaw = std::atan2(vx, vz);
+
+        if (hasAnchor_) {
+            s.position = Vec3{
+                anchorPos_.x + radius * std::cos(theta),
+                anchorPos_.y,
+                anchorPos_.z + radius * std::sin(theta),
+            };
+        } else {
+            const float base = static_cast<float>(id.ownerPlayerId) * 3.0f + (id.kind == ActorKind::MainPawn ? 1.5f : 0.0f);
+            s.position = Vec3{
+                base + radius * std::cos(theta),
+                0.0f,
+                10.0f + radius * std::sin(theta),
+            };
+        }
+        s.velocity = Vec3{vx, 0.0f, vz};
+        s.rotation = Quat{0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
+        s.locomotionState = 2u;
+        s.activeActionId = 1001u + ((static_cast<uint32_t>(tSec) / 2u) % 3u);
+        s.hp = 1000.0f;
+        s.maxHp = 1000.0f;
+        s.stamina = 900.0f;
+        s.maxStamina = 1000.0f;
+        s.flags = 1u;
+        s.vocationId = static_cast<uint16_t>(1u + (id.ownerPlayerId % 4u));
+        s.motionSeq = ++motionSeq_;
+        s.areaId = anchorAreaId_;
+        s.fullBody.bankId = 1u;
+        s.fullBody.motionId = 101u + ((static_cast<uint32_t>(tSec) / 2u) % 3u);
+        s.fullBody.frame = std::fmod(tSec * 30.0f, 60.0f);
+        s.fullBody.speed = 1.0f;
+        s.fullBody.flags = 3u; // bit0=valid, bit1=loop
+        return s;
+    }
+
+    bool parkMainPawn(bool parkedAsGhostSpeaker) override {
+        mainPawnParked_ = parkedAsGhostSpeaker;
+        return true;
+    }
+
+    bool playVoice(ActorHandle speakerHandle, const VoiceGrantMsg& grant) override {
+        (void)speakerHandle;
+        voiceGrantUtteranceIds_.push_back(grant.intent.utteranceId);
+        return true;
+    }
+
+    bool applyLocalRewards(const LocalRewardGrant& reward) override {
+        arisenXp_ += reward.arisenXp;
+        pawnXp_ += reward.mainPawnXp;
+        arisenDcp_ += reward.arisenDcp;
+        pawnDcp_ += reward.mainPawnDcp;
+        gold_ += reward.gold;
+        ++enemyKillsReceived_;
+        return true;
+    }
+
+    bool spawnInstancedLoot(const InstancedLootRoll& loot) override {
+        spawnedLoots_.push_back(loot);
+        return true;
+    }
+
+    bool applyQuestAdvance(const QuestSyncEventMsg& event) override {
+        questStages_[event.questId] = event.toStage;
+        return true;
+    }
+
+    bool setSaveMode(SaveMode mode) override {
+        saveMode_ = mode;
+        return true;
+    }
+
+    bool setRiftUploadsBlocked(bool blocked) override {
+        riftUploadsBlocked_ = blocked;
+        return true;
+    }
+
+    CharacterProfileMsg captureLocalProfile(ActorKind kind) override {
+        CharacterProfileMsg p{};
+        p.playerId = localPlayerId_;
+        p.kind = kind;
+        p.displayName = (kind == ActorKind::Arisen) ? name_ : pawnName_;
+        p.level = static_cast<uint16_t>(25u + (localPlayerId_ % 20u));
+        p.vocationId = static_cast<uint16_t>(1u + (localPlayerId_ % 4u));
+        p.equipIds = {
+            static_cast<uint32_t>(101u + localPlayerId_),
+            static_cast<uint32_t>(201u + localPlayerId_),
+            static_cast<uint32_t>(301u + localPlayerId_),
+        };
+        p.skillIds = {
+            static_cast<uint32_t>(10u + localPlayerId_),
+            static_cast<uint32_t>(20u + localPlayerId_),
+        };
+        p.appearanceBlob = makeValidGameAppearanceBlob(build_.game, localPlayerId_, p.equipIds[0], p.equipIds[1]);
+        p.revision = 1u;
+        return p;
+    }
+
+    bool applyRemoteProfile(ActorHandle handle, const CharacterProfileMsg& profile) override {
+        (void)handle;
+        (void)profile;
+        ++profilesAppliedCount_;
+        return true;
+    }
+
+    bool sampleHostEnemies(std::vector<EnemySnapshotMsg>& out) override {
+        if (!isHost_) return false;
+        const float tSec = static_cast<float>(elapsedMs_) * 0.001f;
+        const SimTick t = enemySampleTick_++;
+        for (const NetId id : hostEnemyOrder_) {
+            const auto it = hostEnemies_.find(id);
+            if (it != hostEnemies_.end() && (it->second.flags & 1u) != 0u) {
+                if (hasAnchor_) {
+                    it->second.position = Vec3{
+                        anchorPos_.x + 4.5f + 0.7f * std::cos(tSec * 0.6f),
+                        anchorPos_.y,
+                        anchorPos_.z + 4.5f + 0.7f * std::sin(tSec * 0.6f),
+                    };
+                }
+                it->second.tick = t;
+                it->second.fullBody.frame = std::fmod(tSec * 30.0f, 60.0f);
+                out.push_back(it->second);
+            }
+        }
+        return !out.empty();
+    }
+
+    bool applyEnemySnapshot(const EnemySnapshotMsg& snap) override {
+        remoteEnemies_[snap.enemyNetId] = snap;
+        ++enemySnapshotsReceived_;
+        return true;
+    }
+
+    bool applyDamageApplied(const DamageAppliedMsg& dmg) override {
+        ++damagesReceived_;
+        const auto it = hostEnemies_.find(dmg.targetNetId);
+        if (it != hostEnemies_.end()) {
+            it->second.hp = std::max(0.0f, dmg.newHp);
+            if (it->second.hp <= 0.0f) {
+                it->second.flags = static_cast<uint8_t>(it->second.flags & ~1u);
+            }
+        }
+        const auto rit = remoteEnemies_.find(dmg.targetNetId);
+        if (rit != remoteEnemies_.end()) {
+            rit->second.hp = std::max(0.0f, dmg.newHp);
+            if (rit->second.hp <= 0.0f) {
+                rit->second.flags = static_cast<uint8_t>(rit->second.flags & ~1u);
+            }
+        }
+        return true;
+    }
+
+    bool applyWorldState(const WorldStateSyncMsg& state) override {
+        ++worldStatesReceived_;
+        if ((state.flags & 4u) != 0u && isFiniteVec3(state.hostPos) && isNonZeroVec3(state.hostPos)) {
+            if (!hasAnchor_ && !isHost_) {
+                hasAnchor_ = true;
+                firstAnchorPos_ = state.hostPos;
+                anchorPos_ = state.hostPos;
+                lastAnchorPos_ = state.hostPos;
+            }
+            if (state.areaId != 0) anchorAreaId_ = state.areaId;
+        }
+        return true;
+    }
+
+    bool applyDialogueEvent(const DialogueEventMsg& event) override {
+        (void)event;
+        ++dialogueEventsReceived_;
+        return true;
+    }
+
+    bool applyDuplicatedItemPickup(const ItemPickupDupMsg& pickup) override {
+        (void)pickup;
+        ++pickupsReceived_;
+        return true;
+    }
+
+    bool applyDuplicatedReward(const RewardDupMsg& reward) override {
+        (void)reward;
+        ++rewardsReceived_;
+        return true;
+    }
+
+    std::optional<EnemySnapshotMsg> firstAliveRemoteEnemy() const {
+        for (const auto& [id, snap] : remoteEnemies_) {
+            (void)id;
+            if ((snap.flags & 1u) != 0u && snap.hp > 0.0f) return snap;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<EnemySnapshotMsg> activeHostEnemy() const {
+        for (const NetId id : hostEnemyOrder_) {
+            const auto it = hostEnemies_.find(id);
+            if (it != hostEnemies_.end() && (it->second.flags & 1u) != 0u && it->second.hp > 0.0f) {
+                return it->second;
+            }
+        }
+        return std::nullopt;
+    }
+
+    NetId spawnNextHostEnemy(Vec3 basePos) {
+        const NetId id{0u, ActorKind::Enemy, nextEnemyIndex_++};
+        EnemySnapshotMsg e{};
+        e.enemyNetId = id;
+        e.archetypeId = 500u;
+        e.tick = enemySampleTick_++;
+        e.position = hasAnchor_ ? Vec3{anchorPos_.x + 4.5f, anchorPos_.y, anchorPos_.z + 4.5f} : basePos;
+        e.rotation = Quat{0.0f, 0.0f, 0.0f, 1.0f};
+        e.hp = 500.0f;
+        e.maxHp = 500.0f;
+        e.flags = 1u;
+        e.fullBody = MotionSample{1u, 201u, 0.0f, 1.0f, 3u};
+        hostEnemies_[id] = e;
+        hostEnemyOrder_.push_back(id);
+        return id;
+    }
+
+    void markHostEnemyDead(NetId id) {
+        const auto it = hostEnemies_.find(id);
+        if (it != hostEnemies_.end()) {
+            it->second.hp = 0.0f;
+            it->second.flags = static_cast<uint8_t>(it->second.flags & ~1u);
+        }
+    }
+
+    bool hasAnchor() const noexcept { return hasAnchor_; }
+    const Vec3& anchorPos() const noexcept { return anchorPos_; }
+    const Vec3& firstAnchorPos() const noexcept { return firstAnchorPos_; }
+    const Vec3& lastAnchorPos() const noexcept { return lastAnchorPos_; }
+    uint32_t anchorAreaId() const noexcept { return anchorAreaId_; }
+    const std::vector<UtteranceId>& voiceGrantUtteranceIds() const noexcept { return voiceGrantUtteranceIds_; }
+    uint64_t snapshotsApplied() const noexcept { return snapshotsApplied_; }
+    uint64_t worldStatesReceived() const noexcept { return worldStatesReceived_; }
+    uint64_t dialogueEventsReceived() const noexcept { return dialogueEventsReceived_; }
+    uint64_t enemySnapshotsReceived() const noexcept { return enemySnapshotsReceived_; }
+    uint64_t damagesReceived() const noexcept { return damagesReceived_; }
+    uint64_t enemyKillsReceived() const noexcept { return enemyKillsReceived_; }
+    uint64_t pickupsReceived() const noexcept { return pickupsReceived_; }
+    uint64_t rewardsReceived() const noexcept { return rewardsReceived_; }
+    uint64_t profilesAppliedCount() const noexcept { return profilesAppliedCount_; }
+
+private:
+    struct PuppetMeta {
+        PlayerId playerId{kInvalidPlayerId};
+        ActorKind kind{ActorKind::Unknown};
+    };
+
+    static bool isFiniteVec3(const Vec3& v) noexcept {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    }
+
+    static bool isNonZeroVec3(const Vec3& v) noexcept {
+        return (std::fabs(v.x) + std::fabs(v.y) + std::fabs(v.z)) > 0.01f;
+    }
+
+    bool isHost_{false};
+    PlayerId localPlayerId_{1};
+    GameBuildId build_{};
+    std::string name_;
+    std::string pawnName_;
+    uint64_t elapsedMs_{0};
+    uint16_t motionSeq_{0};
+    ActorHandle nextHandle_{100};
+    std::unordered_map<ActorHandle, PuppetMeta> activePuppets_;
+    bool mainPawnParked_{false};
+    SaveMode saveMode_{SaveMode::VanillaSinglePlayer};
+    bool riftUploadsBlocked_{false};
+    bool hasAnchor_{false};
+    Vec3 anchorPos_{};
+    Vec3 firstAnchorPos_{};
+    Vec3 lastAnchorPos_{};
+    uint32_t anchorAreaId_{0};
+    SimTick enemySampleTick_{1};
+    uint16_t nextEnemyIndex_{1};
+    std::vector<NetId> hostEnemyOrder_;
+    std::unordered_map<NetId, EnemySnapshotMsg, NetIdHash> hostEnemies_;
+    std::unordered_map<NetId, EnemySnapshotMsg, NetIdHash> remoteEnemies_;
+    std::unordered_map<uint32_t, uint32_t> questStages_;
+    std::vector<UtteranceId> voiceGrantUtteranceIds_;
+    std::vector<InstancedLootRoll> spawnedLoots_;
+    uint64_t arisenXp_{0};
+    uint64_t pawnXp_{0};
+    uint64_t arisenDcp_{0};
+    uint64_t pawnDcp_{0};
+    uint64_t gold_{0};
+    uint64_t snapshotsApplied_{0};
+    uint64_t worldStatesReceived_{0};
+    uint64_t dialogueEventsReceived_{0};
+    uint64_t enemySnapshotsReceived_{0};
+    uint64_t damagesReceived_{0};
+    uint64_t enemyKillsReceived_{0};
+    uint64_t pickupsReceived_{0};
+    uint64_t rewardsReceived_{0};
+    uint64_t profilesAppliedCount_{0};
+};
+
+int runFriendGuest(const BotOptions& opts) {
+    if (opts.hostPort == 0) {
+        std::cerr << "friend_guest requires --host-port\n";
+        return 2;
+    }
+
+    const PlayerId hintPlayerId = (opts.playerId != 0) ? opts.playerId : 2u;
+    FaultProfile faults = opts.faults;
+    faults.seed ^= static_cast<uint64_t>(opts.port) * 0xBF58476D1CE4E5B9ULL + hintPlayerId;
+
+    auto transportPtr = bindLoopbackTransportWithRetry(opts.port, faults);
+    if (!transportPtr || !transportPtr->isValid()) {
+        std::cerr << "friend_guest failed to bind UDP port " << opts.port << "\n";
+        return 1;
+    }
+    UdpLoopbackTransport& transport = *transportPtr;
+
+    std::vector<std::string> errors;
+    const uint32_t localNonce = makeProcessConnectionNonce(hintPlayerId);
+    const PeerId hostPeer = UdpLoopbackTransport::makeLoopbackPeerId(opts.hostPort);
+
+    FriendBotAdapter adapter(false, hintPlayerId, makeVerifiedGameBuild(opts.game, errors), opts.name, opts.pawnName);
+    SessionRunnerConfig cfg{};
+    cfg.isHost = false;
+    cfg.build = adapter.build();
+    cfg.requestedPlayerId = hintPlayerId;
+    cfg.hostPeerId = hostPeer;
+    cfg.playerName = opts.name;
+    cfg.pawnName = opts.pawnName;
+    cfg.pawnVoiceTypeId = opts.pawnVoice;
+    cfg.reconnectToken = opts.reconnectToken;
+    cfg.connectionNonce = localNonce;
+    cfg.sessionCfg.hostSpeaksIn3P = false;
+    cfg.sessionCfg.idleTimeoutMs = 20000;
+    cfg.sessionCfg.reconnectHoldMs = 60000;
+
+    CoopSessionRunner runner(transport, adapter, cfg);
+    CanonicalPartySnapshot baseline{};
+    baseline.snapshotId = 1;
+    baseline.arisenLevel = 25;
+    baseline.mainPawnLevel = 24;
+
+    const uint64_t startMs = UdpLoopbackTransport::steadyNowMs();
+    if (!runner.start(startMs, true, baseline)) {
+        errors.push_back("friend_guest CoopSessionRunner::start failed");
+    }
+
+    if (!writeReadyFile(opts.readyFile, transport.boundPort(), localNonce)) {
+        errors.push_back("Failed to write ready file");
+    }
+
+    bool welcomeSeen = false;
+    Epoch lastWrittenEpoch = 0;
+    bool lastWrittenWelcome = false;
+    uint64_t activeAtMs = 0;
+    uint64_t lastPickupAtMs = 0;
+    uint64_t lastVoiceAtMs = 0;
+    uint64_t lastHitAtMs = 0;
+    uint64_t pickupsSent = 0;
+    uint64_t voiceIntentsSent = 0;
+    uint64_t hitIntentsSent = 0;
+    SessionRunnerStatus lastActiveStatus{};
+    bool hasActiveStatus = false;
+
+    while (runner.isRunning()) {
+        const uint64_t nowMs = UdpLoopbackTransport::steadyNowMs();
+        const uint64_t elapsedMs = (nowMs >= startMs) ? (nowMs - startMs) : 0;
+        adapter.setElapsedMs(elapsedMs);
+
+        runner.tick(nowMs);
+        const SessionRunnerStatus st = runner.status();
+        if (st.localPlayerId != kInvalidPlayerId) {
+            adapter.setLocalPlayerId(st.localPlayerId);
+        }
+        const bool isWelcomed = (st.sessionId != 0 && st.localPlayerId != kInvalidPlayerId);
+        if (isWelcomed) welcomeSeen = true;
+
+        if (!opts.statusFile.empty() && (isWelcomed != lastWrittenWelcome || st.epoch != lastWrittenEpoch)) {
+            lastWrittenWelcome = isWelcomed;
+            lastWrittenEpoch = st.epoch;
+            (void)writeLivePeerStatusFile(
+                opts.statusFile,
+                opts.playerId,
+                localNonce,
+                isWelcomed,
+                st.sessionId,
+                st.localPlayerId,
+                st.epoch,
+                st.activeHumanCount,
+                0u,
+                st.snapshotsSent,
+                st.snapshotsReceived,
+                st.voiceGrantsApplied);
+        }
+
+        if (st.state == SessionState::Active) {
+            lastActiveStatus = st;
+            hasActiveStatus = true;
+            if (activeAtMs == 0) activeAtMs = nowMs;
+
+            if (nowMs >= activeAtMs + 1000 && nowMs >= lastPickupAtMs + 2500 && pickupsSent < 6) {
+                static constexpr std::array<uint8_t, 3> kSourceTypes{1u, 2u, 4u};
+                static constexpr std::array<int32_t, 3> kItemIds{1, 2, 3};
+                const size_t idx = static_cast<size_t>(pickupsSent % kSourceTypes.size());
+                const int32_t count = (kSourceTypes[idx] == 4u) ? 10 : 1;
+                if (runner.submitItemPickupDup(kItemIds[idx], count, kSourceTypes[idx])) {
+                    ++pickupsSent;
+                    lastPickupAtMs = nowMs;
+                }
+            }
+
+            if (nowMs >= activeAtMs + 1500 && nowMs >= lastVoiceAtMs + 3500 && voiceIntentsSent < 4) {
+                const bool useLiveAi = (st.localMainPawnMode == MainPawnMode::LiveAI);
+                const NetId subj{st.localPlayerId, ActorKind::Arisen, 0};
+                if (runner.submitLocalVoiceIntent(
+                        VoiceTriggerClass::CombatCallout,
+                        VoicePriority::Combat,
+                        5000ULL + st.localPlayerId * 100ULL + voiceIntentsSent,
+                        subj,
+                        useLiveAi)) {
+                    ++voiceIntentsSent;
+                    lastVoiceAtMs = nowMs;
+                }
+            }
+
+            if (nowMs >= activeAtMs + 1200 && nowMs >= lastHitAtMs + 1500) {
+                if (const auto enemy = adapter.firstAliveRemoteEnemy()) {
+                    if (runner.submitLocalHitIntent(enemy->enemyNetId, 10u, 1u, 25.0f, enemy->position)) {
+                        ++hitIntentsSent;
+                        lastHitAtMs = nowMs;
+                    }
+                }
+            }
+        }
+
+        transport.flush(nowMs);
+
+        bool stopRequested = (elapsedMs >= opts.durationMs);
+        if (!stopRequested && !opts.stopFile.empty()) {
+            std::error_code ec;
+            if (fs::exists(opts.stopFile, ec)) {
+                stopRequested = true;
+            }
+        }
+        if (stopRequested) break;
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    if (runner.isRunning()) {
+        runner.stop(UdpLoopbackTransport::steadyNowMs());
+        const uint64_t drainDeadline = UdpLoopbackTransport::steadyNowMs() + 250;
+        while (UdpLoopbackTransport::steadyNowMs() < drainDeadline) {
+            transport.flush(UdpLoopbackTransport::steadyNowMs());
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
+    const SessionRunnerStatus finalCounters = runner.status();
+    const SessionRunnerStatus& sessionView = hasActiveStatus ? lastActiveStatus : finalCounters;
+    for (const auto& err : finalCounters.errors) {
+        errors.push_back(err);
+    }
+    transportPtr.reset();
+
+    if (!opts.resultFile.empty()) {
+        std::ostringstream os;
+        os << "{\n";
+        os << "  \"scenario\": \"friend_guest\",\n";
+        os << "  \"playerId\": " << hintPlayerId << ",\n";
+        os << "  \"localConnectionNonce\": " << localNonce << ",\n";
+        os << "  \"welcomeReceived\": " << (welcomeSeen ? "true" : "false") << ",\n";
+        os << "  \"sessionId\": " << sessionView.sessionId << ",\n";
+        os << "  \"assignedPlayerId\": " << sessionView.localPlayerId << ",\n";
+        os << "  \"epoch\": " << sessionView.epoch << ",\n";
+        os << "  \"activeHumanCount\": " << static_cast<uint32_t>(sessionView.activeHumanCount) << ",\n";
+        os << "  \"slotRoles\": ";
+        writeRoleArray(os, sessionView.slotRoles);
+        os << ",\n";
+        os << "  \"snapshotsSent\": " << finalCounters.snapshotsSent << ",\n";
+        os << "  \"snapshotsReceived\": " << finalCounters.snapshotsReceived << ",\n";
+        os << "  \"hasHostAnchorPos\": " << (adapter.hasAnchor() ? "true" : "false") << ",\n";
+        os << "  \"hostFirstPos\": [" << adapter.firstAnchorPos().x << ", " << adapter.firstAnchorPos().y << ", " << adapter.firstAnchorPos().z << "],\n";
+        os << "  \"hostLastPos\": [" << adapter.lastAnchorPos().x << ", " << adapter.lastAnchorPos().y << ", " << adapter.lastAnchorPos().z << "],\n";
+        os << "  \"worldStatesReceived\": " << adapter.worldStatesReceived() << ",\n";
+        os << "  \"dialogueEventsReceived\": " << adapter.dialogueEventsReceived() << ",\n";
+        os << "  \"enemySnapshotsReceived\": " << finalCounters.enemySnapshotsReceived << ",\n";
+        os << "  \"pickupsReceived\": " << adapter.pickupsReceived() << ",\n";
+        os << "  \"rewardsReceived\": " << adapter.rewardsReceived() << ",\n";
+        os << "  \"profilesReceived\": " << finalCounters.profilesReceived << ",\n";
+        os << "  \"profilesApplied\": " << finalCounters.profilesApplied << ",\n";
+        os << "  \"voiceGrantsReceived\": " << finalCounters.voiceGrantsApplied << ",\n";
+        os << "  \"pickupsSent\": " << pickupsSent << ",\n";
+        os << "  \"voiceIntentsSent\": " << voiceIntentsSent << ",\n";
+        os << "  \"hitIntentsSent\": " << hitIntentsSent << ",\n";
+        os << "  \"voiceGrantUtteranceIds\": [";
+        const auto& voiceIds = adapter.voiceGrantUtteranceIds();
+        for (size_t i = 0; i < voiceIds.size(); ++i) {
+            os << voiceIds[i];
+            if (i + 1 < voiceIds.size()) os << ", ";
+        }
+        os << "],\n";
+        os << "  \"packetsSent\": " << finalCounters.packetsSent << ",\n";
+        os << "  \"packetsReceived\": " << finalCounters.packetsReceived << ",\n";
+        os << "  \"packetsRetransmitted\": " << finalCounters.packetsRetransmitted << ",\n";
+        os << "  \"errors\": [";
+        for (size_t i = 0; i < errors.size(); ++i) {
+            os << "\"" << jsonEscape(errors[i]) << "\"";
+            if (i + 1 < errors.size()) os << ", ";
+        }
+        os << "]\n";
+        os << "}\n";
+        if (!writeAtomicTextFile(opts.resultFile, os.str())) {
+            std::cerr << "friend_guest failed to write result file: " << opts.resultFile.string() << "\n";
+            return 1;
+        }
+    }
+    return errors.empty() ? 0 : 1;
+}
+
+int runFriendHost(const BotOptions& opts) {
+    const PlayerId hostPlayerId = (opts.playerId != 0) ? opts.playerId : 1u;
+    FaultProfile faults = opts.faults;
+    faults.seed ^= static_cast<uint64_t>(opts.port) * 0x9E3779B97F4A7C15ULL;
+
+    auto transportPtr = bindLoopbackTransportWithRetry(opts.port, faults);
+    if (!transportPtr || !transportPtr->isValid()) {
+        std::cerr << "friend_host failed to bind UDP port " << opts.port << "\n";
+        return 1;
+    }
+    UdpLoopbackTransport& transport = *transportPtr;
+    const uint16_t boundPort = transport.boundPort();
+
+    std::vector<std::string> errors;
+    const uint32_t localNonce = makeProcessConnectionNonce(hostPlayerId);
+    const GameBuildId verifiedBuild = makeVerifiedGameBuild(opts.game, errors);
+
+    FriendBotAdapter adapter(true, hostPlayerId, verifiedBuild, opts.name, opts.pawnName);
+    SessionRunnerConfig cfg{};
+    cfg.isHost = true;
+    cfg.build = verifiedBuild;
+    cfg.requestedPlayerId = hostPlayerId;
+    cfg.playerName = opts.name;
+    cfg.pawnName = opts.pawnName;
+    cfg.pawnVoiceTypeId = opts.pawnVoice;
+    cfg.connectionNonce = localNonce;
+    cfg.sessionCfg.hostSpeaksIn3P = false;
+    cfg.sessionCfg.idleTimeoutMs = 20000;
+    cfg.sessionCfg.reconnectHoldMs = 60000;
+    cfg.tokenGenerator = [&errors]() -> uint64_t {
+        const uint64_t tok = makeSecureReconnectToken(errors);
+        return tok != 0 ? tok : 1ULL;
+    };
+
+    CoopSessionRunner runner(transport, adapter, cfg);
+    CanonicalPartySnapshot baseline{};
+    baseline.snapshotId = 1;
+    baseline.arisenLevel = 30;
+    baseline.mainPawnLevel = 29;
+
+    const uint64_t startMs = UdpLoopbackTransport::steadyNowMs();
+    if (!runner.start(startMs, true, baseline)) {
+        errors.push_back("friend_host CoopSessionRunner::start failed");
+    }
+
+    struct SimPeerUnit {
+        std::unique_ptr<UdpLoopbackTransport> transport;
+        std::unique_ptr<FriendBotAdapter> adapter;
+        std::unique_ptr<CoopSessionRunner> runner;
+    };
+    std::vector<SimPeerUnit> simPeers;
+    const uint32_t simCount = std::min<uint32_t>(opts.simPeers, 2u);
+    for (uint32_t sp = 0; sp < simCount; ++sp) {
+        const PlayerId spId = static_cast<PlayerId>(3u + sp);
+        SimPeerUnit unit;
+        unit.transport = std::make_unique<UdpLoopbackTransport>(uint16_t{0}, faults);
+        if (!unit.transport->isValid()) {
+            errors.push_back("friend_host failed to bind sim peer transport");
+            continue;
+        }
+        unit.adapter = std::make_unique<FriendBotAdapter>(
+            false, spId, verifiedBuild,
+            "SimFriend" + std::to_string(spId),
+            "SimPawn" + std::to_string(spId));
+        SessionRunnerConfig spCfg{};
+        spCfg.isHost = false;
+        spCfg.build = verifiedBuild;
+        spCfg.requestedPlayerId = spId;
+        spCfg.hostPeerId = UdpLoopbackTransport::makeLoopbackPeerId(boundPort);
+        spCfg.playerName = "SimFriend" + std::to_string(spId);
+        spCfg.pawnName = "SimPawn" + std::to_string(spId);
+        spCfg.pawnVoiceTypeId = 20u + sp;
+        spCfg.connectionNonce = makeProcessConnectionNonce(spId);
+        spCfg.sessionCfg.idleTimeoutMs = 20000;
+        unit.runner = std::make_unique<CoopSessionRunner>(*unit.transport, *unit.adapter, spCfg);
+        (void)unit.runner->start(startMs, true, baseline);
+        simPeers.push_back(std::move(unit));
+    }
+
+    if (!writeReadyFile(opts.readyFile, boundPort, localNonce)) {
+        errors.push_back("Failed to write ready file");
+    }
+
+    uint64_t guestJoinedAtMs = 0;
+    uint64_t lastWorldSyncAtMs = 0;
+    uint64_t lastDialogueAtMs = 0;
+    uint64_t dialogueEndDueAtMs = 0;
+    uint32_t activeConversationId = 0;
+    uint64_t lastEnemyActionAtMs = 0;
+    uint64_t enemySpawnedAtMs = startMs;
+    uint64_t lastPickupAtMs = 0;
+    uint64_t lastRewardAtMs = 0;
+    uint64_t lastVoiceAtMs = 0;
+
+    uint32_t worldSyncRevision = 1;
+    uint64_t nextEventId = 1;
+    uint32_t enemyStep = 0;
+
+    uint64_t worldStatesSent = 0;
+    uint64_t dialogueEventsSent = 0;
+    uint64_t damagesSent = 0;
+    uint64_t enemyKillsSent = 0;
+    uint64_t pickupsSent = 0;
+    uint64_t rewardsSent = 0;
+    uint64_t voiceGrantsSent = 0;
+    SessionRunnerStatus lastActiveStatus{};
+    bool hasActiveStatus = false;
+
+    while (runner.isRunning()) {
+        const uint64_t nowMs = UdpLoopbackTransport::steadyNowMs();
+        const uint64_t elapsedMs = (nowMs >= startMs) ? (nowMs - startMs) : 0;
+        adapter.setElapsedMs(elapsedMs);
+
+        for (auto& sp : simPeers) {
+            sp.adapter->setElapsedMs(elapsedMs);
+            sp.runner->tick(nowMs);
+            sp.transport->flush(nowMs);
+        }
+
+        runner.tick(nowMs);
+        const SessionRunnerStatus st = runner.status();
+
+        if (!opts.statusFile.empty()) {
+            (void)writeStatusFile(
+                opts.statusFile,
+                st.epoch,
+                st.activeHumanCount,
+                false,
+                false);
+        }
+
+        if (st.state == SessionState::Active && st.activeHumanCount >= 2u) {
+            lastActiveStatus = st;
+            hasActiveStatus = true;
+            if (guestJoinedAtMs == 0) {
+                guestJoinedAtMs = nowMs;
+            }
+
+            // 1. Periodic WorldStateSyncMsg (time, weather, host pose near guest)
+            if (nowMs >= lastWorldSyncAtMs + 2000) {
+                const auto hostPose = adapter.sampleLocal(NetId{hostPlayerId, ActorKind::Arisen, 0});
+                WorldStateSyncMsg ws{};
+                ws.revision = worldSyncRevision++;
+                ws.day = 3;
+                ws.hour = 14;
+                ws.minute = 30;
+                ws.weather = 1u;
+                ws.hostPos = hostPose.position;
+                ws.hostRot = hostPose.rotation;
+                ws.areaId = adapter.anchorAreaId();
+                ws.flags = 0x07u; // hasTime | hasWeather | hasHostPose
+                if (runner.emitWorldStateSync(ws)) {
+                    ++worldStatesSent;
+                    lastWorldSyncAtMs = nowMs;
+                }
+            }
+
+            // 2. DialogueEventMsg (start kind=0, followed later by end kind=1)
+            if (activeConversationId != 0 && nowMs >= dialogueEndDueAtMs) {
+                DialogueEventMsg endDlg{};
+                endDlg.eventId = nextEventId++;
+                endDlg.conversationId = activeConversationId;
+                endDlg.kind = 1u;
+                endDlg.talkEventId = 101u;
+                endDlg.speakerCharaId = 1u;
+                if (runner.emitDialogueEvent(endDlg)) {
+                    ++dialogueEventsSent;
+                }
+                activeConversationId = 0;
+            } else if (activeConversationId == 0 && nowMs >= guestJoinedAtMs + 800 && nowMs >= lastDialogueAtMs + 5000) {
+                activeConversationId = 9000u + static_cast<uint32_t>(nextEventId);
+                DialogueEventMsg startDlg{};
+                startDlg.eventId = nextEventId++;
+                startDlg.conversationId = activeConversationId;
+                startDlg.kind = 0u;
+                startDlg.talkEventId = 101u;
+                startDlg.speakerCharaId = 1u;
+                startDlg.voiceTriggerId = 1u;
+                startDlg.speakerName = opts.name;
+                startDlg.text = "Tis weak to fire, Arisen!";
+                startDlg.durationMs = 3500u;
+                if (runner.emitDialogueEvent(startDlg)) {
+                    ++dialogueEventsSent;
+                    lastDialogueAtMs = nowMs;
+                    dialogueEndDueAtMs = nowMs + 2200;
+                } else {
+                    activeConversationId = 0;
+                }
+            }
+
+            // 3. Host enemy damage + kill + respawn cycle
+            if (nowMs >= guestJoinedAtMs + 1500 && nowMs >= lastEnemyActionAtMs + 1800) {
+                if (const auto enemy = adapter.activeHostEnemy()) {
+                    if (enemyStep % 2u == 0u) {
+                        if (runner.submitLocalHitIntent(enemy->enemyNetId, 10u, 1u, 150.0f, enemy->position)) {
+                            ++damagesSent;
+                            lastEnemyActionAtMs = nowMs;
+                            ++enemyStep;
+                        }
+                    } else if (nowMs >= enemySpawnedAtMs + 2500) {
+                        adapter.markHostEnemyDead(enemy->enemyNetId);
+                        EnemyKilledMsg killed{};
+                        killed.eventId = 8000ULL + nextEventId++;
+                        killed.enemyNetId = enemy->enemyNetId;
+                        killed.enemyArchetypeId = enemy->archetypeId;
+                        killed.xpReward = 250u;
+                        killed.dcpReward = 60u;
+                        killed.goldDropBase = 150u;
+                        killed.deathPosition = enemy->position;
+                        if (runner.emitEnemyKilled(killed)) {
+                            ++enemyKillsSent;
+                            lastEnemyActionAtMs = nowMs;
+                            ++enemyStep;
+                        }
+                    }
+                } else if (nowMs >= lastEnemyActionAtMs + 1500) {
+                    const NetId newEnemy = adapter.spawnNextHostEnemy(Vec3{45.0f, 0.0f, 50.0f});
+                    if (const auto created = adapter.activeHostEnemy()) {
+                        (void)runner.upsertHostEnemy(*created);
+                    }
+                    (void)newEnemy;
+                    enemySpawnedAtMs = nowMs;
+                    lastEnemyActionAtMs = nowMs;
+                }
+            }
+
+            // 4. Periodic ItemPickupDupMsg (origin = host playerId 1)
+            if (nowMs >= guestJoinedAtMs + 1000 && nowMs >= lastPickupAtMs + 2200) {
+                static constexpr std::array<uint8_t, 3> kSources{1u, 2u, 4u};
+                static constexpr std::array<int32_t, 3> kItems{1, 2, 3};
+                const size_t idx = static_cast<size_t>(pickupsSent % kSources.size());
+                const int32_t count = (kSources[idx] == 4u) ? 25 : 1;
+                if (runner.submitItemPickupDup(kItems[idx], count, kSources[idx])) {
+                    ++pickupsSent;
+                    lastPickupAtMs = nowMs;
+                }
+            }
+
+            // 5. Periodic RewardDupMsg (kind=1 NonKillXp + DCP, origin = host playerId 1)
+            if (nowMs >= guestJoinedAtMs + 1300 && nowMs >= lastRewardAtMs + 2500) {
+                if (runner.submitRewardDup(1u, 120u, 45u)) {
+                    ++rewardsSent;
+                    lastRewardAtMs = nowMs;
+                }
+            }
+
+            // 6. Periodic VoiceGrantMsg (via submitLocalVoiceIntent on host)
+            if (nowMs >= guestJoinedAtMs + 1600 && nowMs >= lastVoiceAtMs + 3500) {
+                const bool useLiveAi = (st.localMainPawnMode == MainPawnMode::LiveAI);
+                const NetId subj{hostPlayerId, ActorKind::Arisen, 0};
+                if (runner.submitLocalVoiceIntent(
+                        VoiceTriggerClass::CombatCallout,
+                        VoicePriority::Combat,
+                        7000ULL + voiceGrantsSent,
+                        subj,
+                        useLiveAi)) {
+                    ++voiceGrantsSent;
+                    lastVoiceAtMs = nowMs;
+                }
+            }
+        }
+
+        transport.flush(nowMs);
+
+        bool stopRequested = (elapsedMs >= opts.durationMs);
+        if (!stopRequested && !opts.stopFile.empty()) {
+            std::error_code ec;
+            if (fs::exists(opts.stopFile, ec)) {
+                stopRequested = true;
+            }
+        }
+        if (stopRequested) break;
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    for (auto& sp : simPeers) {
+        if (sp.runner && sp.runner->isRunning()) {
+            sp.runner->stop(UdpLoopbackTransport::steadyNowMs());
+            sp.transport->flush(UdpLoopbackTransport::steadyNowMs());
+        }
+    }
+    if (runner.isRunning()) {
+        runner.stop(UdpLoopbackTransport::steadyNowMs());
+        const uint64_t drainDeadline = UdpLoopbackTransport::steadyNowMs() + 250;
+        while (UdpLoopbackTransport::steadyNowMs() < drainDeadline) {
+            transport.flush(UdpLoopbackTransport::steadyNowMs());
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
+    const SessionRunnerStatus finalCounters = runner.status();
+    const SessionRunnerStatus& sessionView = hasActiveStatus ? lastActiveStatus : finalCounters;
+    for (const auto& err : finalCounters.errors) {
+        errors.push_back(err);
+    }
+    simPeers.clear();
+    transportPtr.reset();
+
+    if (!opts.resultFile.empty()) {
+        std::ostringstream os;
+        os << "{\n";
+        os << "  \"scenario\": \"friend_host\",\n";
+        os << "  \"playerId\": " << hostPlayerId << ",\n";
+        os << "  \"boundPort\": " << boundPort << ",\n";
+        os << "  \"localConnectionNonce\": " << localNonce << ",\n";
+        os << "  \"sessionId\": " << sessionView.sessionId << ",\n";
+        os << "  \"epoch\": " << sessionView.epoch << ",\n";
+        os << "  \"activeHumanCount\": " << static_cast<uint32_t>(sessionView.activeHumanCount) << ",\n";
+        os << "  \"simPeers\": " << simCount << ",\n";
+        os << "  \"slotRoles\": ";
+        writeRoleArray(os, sessionView.slotRoles);
+        os << ",\n";
+        os << "  \"snapshotsSent\": " << finalCounters.snapshotsSent << ",\n";
+        os << "  \"snapshotsReceived\": " << finalCounters.snapshotsReceived << ",\n";
+        os << "  \"hasGuestAnchorPos\": " << (adapter.hasAnchor() ? "true" : "false") << ",\n";
+        os << "  \"guestFirstPos\": [" << adapter.firstAnchorPos().x << ", " << adapter.firstAnchorPos().y << ", " << adapter.firstAnchorPos().z << "],\n";
+        os << "  \"guestLastPos\": [" << adapter.lastAnchorPos().x << ", " << adapter.lastAnchorPos().y << ", " << adapter.lastAnchorPos().z << "],\n";
+        os << "  \"worldStatesSent\": " << worldStatesSent << ",\n";
+        os << "  \"dialogueEventsSent\": " << dialogueEventsSent << ",\n";
+        os << "  \"enemySnapshotsSent\": " << finalCounters.enemySnapshotsSent << ",\n";
+        os << "  \"damagesSent\": " << damagesSent << ",\n";
+        os << "  \"enemyKillsSent\": " << enemyKillsSent << ",\n";
+        os << "  \"pickupsSent\": " << pickupsSent << ",\n";
+        os << "  \"rewardsSent\": " << rewardsSent << ",\n";
+        os << "  \"voiceGrantsSent\": " << voiceGrantsSent << ",\n";
+        os << "  \"profilesReceived\": " << finalCounters.profilesReceived << ",\n";
+        os << "  \"profilesApplied\": " << finalCounters.profilesApplied << ",\n";
+        os << "  \"pickupsReceived\": " << adapter.pickupsReceived() << ",\n";
+        os << "  \"rewardsReceived\": " << adapter.rewardsReceived() << ",\n";
+        os << "  \"hitsApplied\": " << finalCounters.hitsApplied << ",\n";
+        os << "  \"packetsSent\": " << finalCounters.packetsSent << ",\n";
+        os << "  \"packetsReceived\": " << finalCounters.packetsReceived << ",\n";
+        os << "  \"packetsRetransmitted\": " << finalCounters.packetsRetransmitted << ",\n";
+        os << "  \"errors\": [";
+        for (size_t i = 0; i < errors.size(); ++i) {
+            os << "\"" << jsonEscape(errors[i]) << "\"";
+            if (i + 1 < errors.size()) os << ", ";
+        }
+        os << "]\n";
+        os << "}\n";
+        if (!writeAtomicTextFile(opts.resultFile, os.str())) {
+            std::cerr << "friend_host failed to write result file: " << opts.resultFile.string() << "\n";
+            return 1;
+        }
+    }
+    return errors.empty() ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2963,6 +3958,9 @@ int main(int argc, char** argv) {
         } else if (arg == "--expected-players") {
             if (!needVal(i, arg, val)) return 2;
             opts.expectedPlayers = static_cast<uint32_t>(std::stoul(val));
+        } else if (arg == "--sim-peers") {
+            if (!needVal(i, arg, val)) return 2;
+            opts.simPeers = static_cast<uint32_t>(std::stoul(val));
         } else if (arg == "--ready-file") {
             if (!needVal(i, arg, val)) return 2;
             opts.readyFile = fs::path(val);
@@ -3016,6 +4014,22 @@ int main(int argc, char** argv) {
             return 2;
         }
         return runLivePeerGuest(opts);
+    }
+
+    if (opts.scenario == "friend_guest") {
+        if (opts.isHost) {
+            std::cerr << "--scenario friend_guest only supports --role guest\n";
+            return 2;
+        }
+        return runFriendGuest(opts);
+    }
+
+    if (opts.scenario == "friend_host") {
+        if (!opts.isHost) {
+            std::cerr << "--scenario friend_host only supports --role host\n";
+            return 2;
+        }
+        return runFriendHost(opts);
     }
 
     return opts.isHost ? runHost(opts) : runGuest(opts);

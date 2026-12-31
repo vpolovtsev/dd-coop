@@ -61,11 +61,15 @@ enum class MessageType : uint16_t {
     EnemySnapshot = 103,
     HitIntent = 104,
     DamageApplied = 105,
+    WorldStateSync = 106,
+    DialogueEvent = 107,
 
     // Individual Progression & Instanced Loot
     EnemyKilled = 200,
     InstancedLootDrop = 201,
     QuestSyncEvent = 202,
+    ItemPickupDup = 203,
+    RewardDup = 204,
 
     // Pawn Voice Preservation
     VoiceIntent = 300,
@@ -120,6 +124,7 @@ struct CharacterProfileMsg {
     std::vector<uint32_t> equipIds;
     std::vector<uint32_t> skillIds;
     std::vector<std::byte> appearanceBlob; // Game-specific opaque payload
+    uint32_t revision{0};
 };
 
 struct PawnVoiceProfileMsg {
@@ -190,6 +195,14 @@ struct ReconnectRequestMsg {
     uint64_t reconnectToken{0};
 };
 
+struct MotionSample {
+    uint32_t bankId{0};
+    uint32_t motionId{0};
+    float frame{0.0f};
+    float speed{1.0f};
+    uint8_t flags{0}; // bit0=valid, bit1=loop, bit2=upperBody
+};
+
 struct ActorSnapshotMsg {
     NetId netId{};
     SimTick tick{0};
@@ -204,6 +217,11 @@ struct ActorSnapshotMsg {
     float stamina{0.0f};
     float maxStamina{0.0f};
     uint8_t flags{0}; // bit0=grounded, bit1=weaponDrawn, bit2=downed, bit3=climbing
+    MotionSample fullBody{};
+    MotionSample upperBody{};
+    uint16_t vocationId{0};
+    uint16_t motionSeq{0};
+    uint32_t areaId{0};
 };
 
 struct ActionEventMsg {
@@ -234,6 +252,48 @@ struct EnemySnapshotMsg {
     float hp{0.0f};
     float maxHp{0.0f};
     uint8_t flags{0}; // bit0=alive, bit1=staggered, bit2=knockdown, bit3=enraged
+    MotionSample fullBody{};
+};
+
+struct WorldStateSyncMsg {
+    uint32_t revision{0};
+    int32_t day{0};
+    int32_t hour{0};
+    int32_t minute{0};
+    uint32_t weather{0};
+    Vec3 hostPos{};
+    Quat hostRot{};
+    uint32_t areaId{0};
+    uint8_t flags{0}; // bit0=hasTime, bit1=hasWeather, bit2=hasHostPose
+};
+
+struct DialogueEventMsg {
+    EventId eventId{0};
+    uint32_t conversationId{0};
+    uint8_t kind{0}; // 0=start/line, 1=end
+    uint32_t talkEventId{0};
+    uint32_t speakerCharaId{0};
+    std::array<uint8_t, 16> messageGuid{};
+    uint32_t voiceTriggerId{0};
+    std::string speakerName; // <= 64 bytes
+    std::string text;        // <= 512 bytes
+    uint32_t durationMs{5000};
+};
+
+struct ItemPickupDupMsg {
+    EventId eventId{0};
+    PlayerId originPlayerId{kInvalidPlayerId};
+    int32_t itemId{0};
+    int32_t count{1};      // validated 1..99
+    uint8_t sourceType{0}; // 1=Gather, 2=TreasureBox, 3=DeadEnemy, 4=Cash
+};
+
+struct RewardDupMsg {
+    EventId eventId{0};
+    PlayerId originPlayerId{kInvalidPlayerId};
+    uint8_t kind{0}; // 0=Gold, 1=NonKillXp
+    uint32_t amount{0};
+    uint32_t secondaryAmount{0}; // DCP when kind==1
 };
 
 struct HitIntentMsg {
@@ -385,6 +445,14 @@ void encodeMessage(BinaryWriter& w, const InstancedLootDropMsg& m);
 bool decodeMessage(BinaryReader& r, InstancedLootDropMsg& m);
 void encodeMessage(BinaryWriter& w, const QuestSyncEventMsg& m);
 bool decodeMessage(BinaryReader& r, QuestSyncEventMsg& m);
+void encodeMessage(BinaryWriter& w, const WorldStateSyncMsg& m);
+bool decodeMessage(BinaryReader& r, WorldStateSyncMsg& m);
+void encodeMessage(BinaryWriter& w, const DialogueEventMsg& m);
+bool decodeMessage(BinaryReader& r, DialogueEventMsg& m);
+void encodeMessage(BinaryWriter& w, const ItemPickupDupMsg& m);
+bool decodeMessage(BinaryReader& r, ItemPickupDupMsg& m);
+void encodeMessage(BinaryWriter& w, const RewardDupMsg& m);
+bool decodeMessage(BinaryReader& r, RewardDupMsg& m);
 
 void encodeMessage(BinaryWriter& w, const VoiceIntentMsg& m);
 bool decodeMessage(BinaryReader& r, VoiceIntentMsg& m);

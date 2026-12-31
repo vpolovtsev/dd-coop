@@ -13,6 +13,10 @@ struct CoopUserConfig {
     std::string pawnName;
     bool hostSpeaksIn3P{false};
     bool audioVoiceEnabled{true};
+    bool nativeMotionWrites{};
+    bool nativeAppearanceWrites{};
+    bool enemySyncEnabled{};
+    bool combatSyncEnabled{};
 };
 
 // Loads a flat JSON user configuration file. Rejects missing, oversized (>16 KB),

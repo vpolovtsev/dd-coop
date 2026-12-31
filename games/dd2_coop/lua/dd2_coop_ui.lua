@@ -1,4 +1,4 @@
--- REFramework autorun. The native UpdateBehavior callback owns all game and Steam access.
+-- Native UpdateBehavior owns all writes. The HUD borrows live transforms for one frame only.
 local status, sampledAt, nextRead = {}, 0, 0
 local floating, f9Down = false, false
 local lobbyInput, portInput, seat = "", "27030", 2
@@ -116,6 +116,16 @@ local function party()
     local size = count > 0 and (count .. "P") or "Waiting for party"
     imgui.text(string.format("%s     %s     %s     Local P%d", size, status.transportMode or "none",
         status.state or "Solo", status.localPlayerId or 0))
+    if not status.isHost and status.state == "Active" then
+        local t = status.hostWorldTime or {}
+        imgui.text(string.format("Host   Day %d   %02d:%02d     Weather %d",
+            t.day or 0, t.hour or 0, t.minute or 0, status.hostWeather or 0))
+        if status.hasHostPose and status.inGame and not status.saveWriteInProgress and not status.saveManagerBusy then
+            button("Teleport to Host", "warp_to_host")
+        else
+            imgui.text_colored("Teleport unavailable", gold)
+        end
+    end
     local slots = status.slotRoles or {}
     for i = 1, 4 do
         if i % 2 == 0 then imgui.same_line() end
@@ -188,14 +198,18 @@ local function panel()
     if os.clock() < feedbackUntil then imgui.text_colored(feedback, gold) end
 end
 
-re.on_draw_ui(function()
+local function drawPanel()
     refresh()
     if imgui.tree_node("DD2 Co-op (Steam P2P)") then
-        if imgui.button(floating and "Hide panel (F9)" or "Show panel (F9)") then floating = not floating end
-        panel()
+        pcall(function()
+            if imgui.button(floating and "Hide panel (F9)" or "Show panel (F9)") then floating = not floating end
+            panel()
+        end)
         imgui.tree_pop()
     end
-end)
+end
+
+pcall(function() re.on_draw_ui(function() pcall(drawPanel) end) end)
 
 -- Always pair a successful Begin call with End, including collapsed and closed windows.
 local function window(name, open, flags, drawBody)
@@ -224,7 +238,72 @@ local function subtitles()
     end)
 end
 
-re.on_frame(function()
+local function livePosition(id)
+    local manager = sdk.get_managed_singleton("app.PawnManager")
+    if not manager then return end
+    local pawn = manager:call("getPartyPawn(app.CharacterID,System.Boolean)", id, false)
+    if not pawn then return end
+    local character = pawn:call("get_CachedCharacter") or pawn:call("get_Owner")
+    if not character or character:call("get_CharaID") ~= id then return end
+    local transform = character:call("get_Transform")
+    if transform then return transform:call("get_Position") end
+end
+
+local function nameplate(actor)
+    local p = actor.renderPosition or {}
+    local x, y, z = p[1], p[2], p[3]
+    if not actor.offLeash and (actor.boundCharaId or 0) ~= 0 then
+        local ok, pos = pcall(livePosition, actor.boundCharaId)
+        if ok and pos then x, y, z = pos.x, pos.y, pos.z end
+    end
+    if not x or not y or not z then return end
+    local screen = draw.world_to_screen(Vector3f.new(x, y + 2.05, z))
+    if not screen then return end
+    local name = actor.displayName
+    if not name or name == "" then name = "P" .. tostring(actor.playerId) end
+    local label = string.format("%s (Lv.%d)", name, actor.level or 1)
+    local downed = actor.downed == true
+    if downed then label = label .. "  [DOWN]" end
+    if actor.offLeash then label = label .. string.format("  [%.0f m]", actor.distanceM or 0) end
+    local ok, size = pcall(imgui.calc_text_size, label)
+    local width = ok and size and size.x or #label * 7
+    local cx, top = math.floor(screen.x + 0.5), math.floor(screen.y + 0.5)
+    local left = cx - math.floor(width * 0.5)
+    draw.text(label, left + 1, top + 1, 0xFF08080B)
+    draw.text(label, left, top, downed and red or actor.offLeash and gold or 0xFFFFFFFF)
+    if (actor.maxHp or 0) <= 0 then return end
+    local hp = downed and 0 or math.max(0, math.min(1, (actor.hp or 0) / actor.maxHp))
+    local barY = top + math.ceil(ok and size and size.y or 16) + 3
+    draw.filled_rect(cx - 49, barY, 98, 6, downed and red or 0xF008080B)
+    draw.filled_rect(cx - 48, barY + 1, 96, 4, 0xF02A2828)
+    if hp > 0 then
+        draw.filled_rect(cx - 48, barY + 1, math.max(1, math.floor(96 * hp + 0.5)), 4, hp < 0.25 and red or green)
+    end
+end
+
+local function dialogue()
+    local lines = status.dialogueLines or {}
+    local elapsed = (os.clock() - sampledAt) * 1000
+    local active = {}
+    for _, line in ipairs(lines) do
+        if (line.remainingMs or 0) > elapsed then active[#active + 1] = line end
+    end
+    if #active == 0 then return end
+    local size = imgui.get_display_size()
+    imgui.set_next_window_pos({size.x * 0.5, size.y * 0.79}, 1, {0.5, 1})
+    imgui.set_next_window_size({math.min(680, size.x * 0.65), 0}, 1)
+    window("##dd2_coop_dialogue", nil, hudFlags, function()
+        imgui.text_colored("NPC Dialogue Listen-In", gold)
+        imgui.separator()
+        for i = math.max(1, #active - 2), #active do
+            local line = active[i]
+            imgui.text_colored(line.speakerName or "NPC", green)
+            if not pcall(imgui.text_wrapped, line.text or "") then imgui.text(line.text or "") end
+        end
+    end)
+end
+
+local function frame()
     refresh()
     local ok, down = pcall(function() return reframework:is_key_down(0x78) end)
     if ok then
@@ -235,5 +314,13 @@ re.on_frame(function()
         pcall(imgui.set_next_window_size, {480, 620}, 4)
         if window("DD2 Co-op (Steam P2P)", true, 0, panel) == false then floating = false end
     end
+    if status.state == "Active" and os.clock() - sampledAt < 4 then
+        if status.inGame then
+            for _, actor in ipairs(status.remoteActors or {}) do pcall(nameplate, actor) end
+        end
+        pcall(dialogue)
+    end
     pcall(subtitles)
-end)
+end
+
+pcall(function() re.on_frame(function() pcall(frame) end) end)

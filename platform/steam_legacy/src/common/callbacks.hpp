@@ -107,6 +107,9 @@ public:
             Signal item = failed || !data ? Signal{T::id} : signal(*data);
             item.ioFailure = failed || !data;
             item.call = call;
+            if constexpr (T::id == LobbyChatUpdate::id) {
+                membersDirty_.store(true, std::memory_order_release);
+            }
             std::lock_guard lock(mutex_);
             items_.push_back(item);
         } catch (...) {
@@ -143,10 +146,15 @@ public:
         return batch;
     }
 
+    bool consumeMembersDirty() noexcept {
+        return membersDirty_.exchange(false, std::memory_order_acq_rel);
+    }
+
 private:
     std::mutex mutex_;
     std::vector<Signal> items_;
     std::vector<RetiredCall> retired_;
+    std::atomic<bool> membersDirty_{false};
 };
 
 template<class T>

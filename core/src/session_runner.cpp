@@ -40,13 +40,14 @@ bool validEnemySnapshot(const EnemySnapshotMsg& snap) {
 void mergeCapturedProfile(CharacterProfileMsg& base, CharacterProfileMsg captured) {
     if (captured.level > 0) base.level = captured.level;
     if (captured.vocationId > 0) base.vocationId = captured.vocationId;
+    if (captured.revision > 0) base.revision = captured.revision;
     if (!captured.displayName.empty()) base.displayName = truncateUtf8(captured.displayName, 64);
     const auto copyBounded = [](auto& dest, const auto& src, size_t limit) {
         if (!src.empty()) dest.assign(src.begin(), src.begin() + std::min(src.size(), limit));
     };
     copyBounded(base.equipIds, captured.equipIds, 64);
     copyBounded(base.skillIds, captured.skillIds, 64);
-    copyBounded(base.appearanceBlob, captured.appearanceBlob, 4096);
+    copyBounded(base.appearanceBlob, captured.appearanceBlob, 16384);
 }
 
 } // namespace
@@ -96,8 +97,15 @@ bool CoopSessionRunner::start(uint64_t nowMs, bool backupVerified, const Canonic
 
     counters_ = {};
     nowMs_ = startMs_ = lastPingMs_ = nowMs;
+    lastPongClientTimeMs_ = 0;
     simTick_ = tickOffset_ = 0;
+    rttEmaMs_ = 0.0;
+    hasRttSample_ = false;
+    lastPongClientTimeMs_ = 0;
     lastSnapshotFrame_ = lastEnemyFrame_ = 0;
+    const uint64_t dupSeed = generateReconnectToken(
+        startMs_ ^ transport_.localPeerId() ^ (static_cast<uint64_t>(connectionNonce_) << 32));
+    nextLocalDupEventId_ = ((dupSeed & 0x7FFFFFFFULL) << 32) | 1ULL;
     session_.beginArming();
     const auto fail = [this](const char* reason) {
         error(reason);
@@ -184,12 +192,22 @@ void CoopSessionRunner::restore() {
     retryKillContext_.clear();
     lastEnemyFrame_ = 0;
     voice_.reset();
+    lastWorldState_.reset();
+    seenHostPickupIntents_.clear();
+    seenHostPickupOrder_.clear();
+    seenHostRewardIntents_.clear();
+    seenHostRewardOrder_.clear();
+    progression_.clearChestDedupWindow();
     if (cfg_.isHost) {
         progression_.reset(0);
         questStages_.clear();
     }
+    rttEmaMs_ = 0.0;
+    hasRttSample_ = false;
+    lastPongClientTimeMs_ = 0;
     nextPlayerId_ = 2;
     nextAttack_ = nextUtterance_ = 1;
+    nextLocalDupEventId_ = 1;
     if (++connectionNonce_ == 0) ++connectionNonce_;
     session_.completeRestoreToSolo();
 }
@@ -280,6 +298,9 @@ void CoopSessionRunner::sendProfiles(PeerId peer) {
     for (const auto& [id, profile] : pawnVoices_) {
         if (id != recipient && (cfg_.isHost || id == session_.localPlayerId())) send(peer, profile, Channel::Bulk);
     }
+    if (cfg_.isHost && lastWorldState_) {
+        send(peer, *lastWorldState_, Channel::Events);
+    }
 }
 
 void CoopSessionRunner::updateProfile(PlayerId id) {
@@ -307,6 +328,7 @@ void CoopSessionRunner::clearProfiles(PlayerId id) {
 void CoopSessionRunner::forgetPlayer(PlayerId id) {
     enemies_.clearPlayerAttacks(id);
     voice_.clearPlayerUtterances(id);
+    progression_.clearPlayerDupHistory(id);
     stagingSinceMs_.erase(id);
     clearProfiles(id);
 }
@@ -541,13 +563,21 @@ bool CoopSessionRunner::dispatch(PeerId peer, std::span<const std::byte> payload
         CharacterProfileMsg msg{};
         if (!decode(reader, msg) || !allowed(msg.playerId) || msg.playerId == session_.localPlayerId() ||
             (msg.kind != ActorKind::Arisen && msg.kind != ActorKind::MainPawn)) return false;
+        ++counters_.profilesReceived;
+        if (msg.appearanceBlob.size() > 16384u) {
+            ++counters_.profilesRejected;
+            return false;
+        }
         const NetId id{msg.playerId, msg.kind};
         characters_[id] = msg;
         updateProfile(msg.playerId);
         if (cfg_.isHost) broadcast(msg, Channel::Bulk, peer);
-        if (const auto puppet = puppets_.find(id); puppet != puppets_.end() &&
-            adapter_.applyRemoteProfile(puppet->second.handle, msg)) {
-            ++counters_.profilesApplied;
+        if (const auto puppet = puppets_.find(id); puppet != puppets_.end()) {
+            if (adapter_.applyRemoteProfile(puppet->second.handle, msg)) {
+                ++counters_.profilesApplied;
+            } else {
+                ++counters_.profilesRejected;
+            }
         }
         return true;
     }
@@ -605,7 +635,39 @@ bool CoopSessionRunner::dispatch(PeerId peer, std::span<const std::byte> payload
     }
     case MessageType::Pong: {
         PongMsg msg{};
-        return allowed() && decode(reader, msg);
+        if (!allowed() || !decode(reader, msg)) return false;
+        constexpr uint64_t kMaxValidRttMs = 5000;
+        constexpr double kClockEmaAlpha = 0.25;
+        constexpr double kMaxStepTicks = 15.0;
+        if (!cfg_.isHost && msg.clientTimeMs > 0 && msg.clientTimeMs == lastPingMs_ &&
+            msg.clientTimeMs > lastPongClientTimeMs_ && nowMs_ >= msg.clientTimeMs && cfg_.simTickRateHz > 0) {
+            lastPongClientTimeMs_ = msg.clientTimeMs;
+            const uint64_t rttMs = nowMs_ - msg.clientTimeMs;
+            if (rttMs < kMaxValidRttMs) {
+                if (!hasRttSample_) {
+                    rttEmaMs_ = static_cast<double>(rttMs);
+                    hasRttSample_ = true;
+                } else {
+                    rttEmaMs_ = (1.0 - kClockEmaAlpha) * rttEmaMs_ + kClockEmaAlpha * static_cast<double>(rttMs);
+                }
+                const double halfRttTicks =
+                    (static_cast<double>(rttMs) * 0.5 * static_cast<double>(cfg_.simTickRateHz)) / 1000.0;
+                const int32_t rawDiff = static_cast<int32_t>(static_cast<uint32_t>(msg.serverTick - simTick_));
+                const double errorTicks = static_cast<double>(rawDiff) + halfRttTicks;
+                if (std::isfinite(errorTicks)) {
+                    const double step = std::clamp(kClockEmaAlpha * errorTicks, -kMaxStepTicks, kMaxStepTicks);
+                    int32_t delta = static_cast<int32_t>(std::lround(step));
+                    if (delta < 0 && static_cast<uint32_t>(-delta) > simTick_) {
+                        delta = -static_cast<int32_t>(simTick_);
+                    }
+                    if (delta != 0) {
+                        tickOffset_ = static_cast<SimTick>(static_cast<uint32_t>(tickOffset_) + static_cast<uint32_t>(delta));
+                        simTick_ = static_cast<SimTick>(static_cast<uint32_t>(simTick_) + static_cast<uint32_t>(delta));
+                    }
+                }
+            }
+        }
+        return true;
     }
     case MessageType::LeaveNotice: {
         LeaveNoticeMsg msg{};
@@ -631,10 +693,13 @@ bool CoopSessionRunner::dispatch(PeerId peer, std::span<const std::byte> payload
         ActorSnapshotMsg msg{};
         if (!decode(reader, msg) || !actorAllowed(msg.netId)) return false;
         ++counters_.snapshotsReceived;
+        ++counters_.actorSnapshotsReceived;
         if (const auto it = puppets_.find(msg.netId); it != puppets_.end()) {
             auto& puppet = it->second;
             puppet.buffer.push(msg);
             if (puppet.action && msg.tick >= puppet.action->startTick) puppet.action.reset();
+        } else {
+            ++counters_.snapshotsWithoutPuppet;
         }
         if (cfg_.isHost) broadcast(msg, Channel::State, peer);
         return true;
@@ -704,6 +769,33 @@ bool CoopSessionRunner::dispatch(PeerId peer, std::span<const std::byte> payload
         QuestSyncEventMsg msg{};
         if (!allowed() || !decode(reader, msg)) return false;
         applyQuest(msg);
+        return true;
+    }
+    case MessageType::WorldStateSync: {
+        WorldStateSyncMsg msg{};
+        if (!allowed() || !decode(reader, msg) || !isFinite(msg.hostPos) ||
+            !std::isfinite(msg.hostRot.x) || !std::isfinite(msg.hostRot.y) ||
+            !std::isfinite(msg.hostRot.z) || !std::isfinite(msg.hostRot.w)) return false;
+        lastWorldState_ = msg;
+        if (adapter_.applyWorldState(msg)) ++counters_.worldStatesApplied;
+        return true;
+    }
+    case MessageType::DialogueEvent: {
+        DialogueEventMsg msg{};
+        if (!allowed() || !decode(reader, msg)) return false;
+        if (adapter_.applyDialogueEvent(msg)) ++counters_.dialogueEventsApplied;
+        return true;
+    }
+    case MessageType::ItemPickupDup: {
+        ItemPickupDupMsg msg{};
+        if (!decode(reader, msg) || !allowed(msg.originPlayerId)) return false;
+        applyItemPickupDup(msg, peer, nonce);
+        return true;
+    }
+    case MessageType::RewardDup: {
+        RewardDupMsg msg{};
+        if (!decode(reader, msg) || !allowed(msg.originPlayerId)) return false;
+        applyRewardDup(msg, peer, nonce);
         return true;
     }
     case MessageType::VoiceIntent: {
@@ -787,8 +879,12 @@ void CoopSessionRunner::reconcile() {
         const auto handle = adapter_.spawnPuppet(profile == characters_.end() ? fallback : profile->second,
                                                   binding.engineSlot);
         if (handle != kInvalidActorHandle) {
-            if (profile != characters_.end() && adapter_.applyRemoteProfile(handle, profile->second)) {
-                ++counters_.profilesApplied;
+            if (profile != characters_.end()) {
+                if (adapter_.applyRemoteProfile(handle, profile->second)) {
+                    ++counters_.profilesApplied;
+                } else {
+                    ++counters_.profilesRejected;
+                }
             }
             puppets_.emplace(id, Puppet{handle, binding.engineSlot, InterpolationBuffer{}, std::nullopt});
         } else {
@@ -804,8 +900,14 @@ void CoopSessionRunner::streamActors(uint64_t elapsedMs) {
         for (const auto& binding : session_.localSlots().bindings) {
             if (!binding.isLocal || binding.pawnMode != MainPawnMode::LiveAI) continue;
             const auto s = adapter_.sampleLocal(binding.netId);
+            if (!(s.flags & 1u)) {
+                ++counters_.snapshotsInvalidSample;
+                continue;
+            }
+            ++counters_.actorSnapshotsSent;
             broadcast(ActorSnapshotMsg{binding.netId, simTick_, s.position, s.velocity, s.rotation, s.locomotionState,
-                                       s.activeActionId, simTick_, s.hp, s.maxHp, s.stamina, s.maxStamina, s.flags},
+                                       s.activeActionId, simTick_, s.hp, s.maxHp, s.stamina, s.maxStamina, s.flags,
+                                       s.fullBody, s.upperBody, s.vocationId, s.motionSeq, s.areaId},
                       Channel::State);
         }
     }
@@ -815,7 +917,8 @@ void CoopSessionRunner::streamActors(uint64_t elapsedMs) {
         std::vector<EnemySnapshotMsg> batch;
         if (adapter_.sampleHostEnemies(batch)) {
             if (batch.size() > 32) batch.resize(32);
-            for (const auto& snap : batch) {
+            for (auto& snap : batch) {
+                if (snap.tick == 0) snap.tick = simTick_;
                 if (!upsertHostEnemy(snap)) continue;
                 broadcast(snap, Channel::State);
                 ++counters_.enemySnapshotsSent;
@@ -829,7 +932,8 @@ void CoopSessionRunner::streamActors(uint64_t elapsedMs) {
         if (!pose.valid) continue;
         if (puppet.action && puppet.action->startTick <= simTick_) pose.activeActionId = puppet.action->actionId;
         adapter_.applyState(puppet.handle, {pose.position, pose.velocity, pose.rotation, pose.locomotionState,
-                            pose.activeActionId, pose.hp, pose.maxHp, pose.stamina, pose.maxStamina, pose.flags});
+                            pose.activeActionId, pose.hp, pose.maxHp, pose.stamina, pose.maxStamina, pose.flags,
+                            pose.fullBody, pose.upperBody, pose.vocationId, pose.motionSeq, pose.areaId});
     }
 }
 
@@ -993,9 +1097,21 @@ bool CoopSessionRunner::applyHit(const HitIntentMsg& intent, uint32_t nonce) {
         enemies_.upsertEnemy({intent.targetNetId, 0, simTick_, sample.position, sample.velocity, sample.rotation,
                               0, sample.activeActionId, sample.hp, sample.maxHp, 1});
     }
-    const auto damage = enemies_.validateAndApplyHit(intent, 50000.0f, nonce);
+    bool usedDelta = false;
+    const auto damage = enemies_.validateAndApplyHitDelta(
+        intent,
+        [this](NetId enemyNetId, float clampedDamage, float& outNewHp) {
+            return adapter_.applyHostEnemyHitDelta(enemyNetId, clampedDamage, outNewHp);
+        },
+        50000.0f,
+        nonce,
+        &usedDelta);
     if (!damage) return false;
-    adapter_.applyDamageApplied(*damage);
+    // When applyHostEnemyHitDelta succeeded, the host adapter already applied the delta directly
+    // to live engine HP; skip applyDamageApplied on the host to avoid redundant/double subtraction.
+    if (!usedDelta) {
+        adapter_.applyDamageApplied(*damage);
+    }
     ++counters_.hitsApplied;
     broadcast(*damage);
     return true;
@@ -1007,18 +1123,29 @@ bool CoopSessionRunner::applyKill(const EnemyKilledMsg& msg) {
     const bool parked = fromRetry ? retry->second.parked :
         session_.localSlots().localMainPawnMode == MainPawnMode::ParkedGhostSpeaker;
     const bool nativeCredited = fromRetry ? retry->second.nativeCredited : adapter_.nativeKillCredited(msg.enemyNetId);
+    bool deathApplied = fromRetry ? retry->second.deathApplied : false;
     const auto reward = progression_.reserveEnemyKilled(msg, parked, nativeCredited);
     if (!reward) return false;
     if (!fromRetry) enemies_.removeEnemy(msg.enemyNetId);
+    if (!deathApplied && validEnemyId(msg.enemyNetId)) {
+        if (adapter_.applyEnemyKilled(msg.enemyNetId)) {
+            deathApplied = true;
+            ++counters_.enemyDeathsApplied;
+        } else if (!fromRetry) {
+            error("Could not apply enemy death for event " + std::to_string(msg.eventId));
+        }
+    }
     if (!adapter_.applyLocalRewards(*reward)) {
         progression_.abortEnemyKilled(msg.eventId);
         if (!fromRetry) {
             if (pendingRetryKills_.size() < 64) {
                 pendingRetryKills_.push_back(msg);
-                retryKillContext_.emplace(msg.eventId, KillContext{parked, nativeCredited});
+                retryKillContext_.emplace(msg.eventId, KillContext{parked, nativeCredited, deathApplied});
             } else {
                 error("Kill reward retry queue full for event " + std::to_string(msg.eventId));
             }
+        } else {
+            retry->second.deathApplied = deathApplied;
         }
         return false;
     }
@@ -1077,6 +1204,127 @@ bool CoopSessionRunner::emitQuestSync(const QuestSyncEventMsg& msg) {
     if (!cfg_.isHost || session_.state() != SessionState::Active || !msg.eventId || msg.eventKind > 3) return false;
     broadcast(msg);
     applyQuest(msg);
+    return true;
+}
+
+bool CoopSessionRunner::emitWorldStateSync(const WorldStateSyncMsg& msg) {
+    if (!cfg_.isHost || session_.state() != SessionState::Active) return false;
+    if (!isFinite(msg.hostPos) || !std::isfinite(msg.hostRot.x) || !std::isfinite(msg.hostRot.y) ||
+        !std::isfinite(msg.hostRot.z) || !std::isfinite(msg.hostRot.w)) return false;
+    lastWorldState_ = msg;
+    broadcast(msg, Channel::Events);
+    return true;
+}
+
+bool CoopSessionRunner::emitDialogueEvent(const DialogueEventMsg& msg) {
+    if (!cfg_.isHost || session_.state() != SessionState::Active || !msg.eventId || msg.kind > 1u) return false;
+    broadcast(msg, Channel::Events);
+    return true;
+}
+
+bool CoopSessionRunner::submitItemPickupDup(int32_t itemId, int32_t count, uint8_t sourceType) {
+    if (session_.state() != SessionState::Active || itemId <= 0 || count < 1 || count > 99 || sourceType > 4u) {
+        return false;
+    }
+    const auto localId = session_.localPlayerId();
+    if (localId == kInvalidPlayerId) return false;
+    const ItemPickupDupMsg msg{nextLocalDupEventId_++, localId, itemId, count, sourceType};
+    if (cfg_.isHost) {
+        return applyItemPickupDup(msg, kInvalidPeerId, connectionNonce_);
+    }
+    send(cfg_.hostPeerId, msg, Channel::Events);
+    return true;
+}
+
+bool CoopSessionRunner::submitRewardDup(uint8_t kind, uint32_t amount, uint32_t secondaryAmount) {
+    if (session_.state() != SessionState::Active || kind > 1u || (amount == 0 && secondaryAmount == 0)) {
+        return false;
+    }
+    const auto localId = session_.localPlayerId();
+    if (localId == kInvalidPlayerId) return false;
+    const RewardDupMsg msg{nextLocalDupEventId_++, localId, kind, amount, kind == 1u ? secondaryAmount : 0u};
+    if (cfg_.isHost) {
+        return applyRewardDup(msg, kInvalidPeerId, connectionNonce_);
+    }
+    send(cfg_.hostPeerId, msg, Channel::Events);
+    return true;
+}
+
+bool CoopSessionRunner::applyItemPickupDup(const ItemPickupDupMsg& msg, PeerId fromPeer, uint32_t nonce) {
+    if (msg.originPlayerId == kInvalidPlayerId || msg.eventId == 0 ||
+        msg.itemId <= 0 || msg.count < 1 || msg.count > 99 || msg.sourceType > 4u) {
+        return false;
+    }
+    const uint64_t effectiveNowMs = nowMs_ > 0 ? nowMs_ : 1ULL;
+    if (cfg_.isHost) {
+        const DupNonceKey nonceKey{msg.originPlayerId, nonce, msg.eventId};
+        if (!seenHostPickupIntents_.insert(nonceKey).second) return false;
+        seenHostPickupOrder_.push_back(nonceKey);
+        if (seenHostPickupOrder_.size() > 4096) {
+            seenHostPickupIntents_.erase(seenHostPickupOrder_.front());
+            seenHostPickupOrder_.pop_front();
+        }
+        // 15-second session-wide guard against Host+Guest double-opening the same physical chest.
+        if (msg.sourceType == 2u && progression_.isChestInDedupWindow(msg.itemId, msg.count, effectiveNowMs)) {
+            return false;
+        }
+        // Broadcast authoritative event to every peer except the origin (never double-grant origin).
+        broadcast(msg, Channel::Events, fromPeer);
+    }
+    // Origin already received the pickup natively on its own client.
+    if (msg.originPlayerId == session_.localPlayerId()) {
+        if (cfg_.isHost && msg.sourceType == 2u) {
+            (void)progression_.tryClaimChestWindow(msg.itemId, msg.count, effectiveNowMs);
+        }
+        return true;
+    }
+    if (!progression_.reserveItemPickupDup(msg, effectiveNowMs)) return false;
+    if (!adapter_.applyDuplicatedItemPickup(msg)) {
+        progression_.abortItemPickupDup(msg.originPlayerId, msg.eventId);
+        if (cfg_.isHost && msg.sourceType == 2u) {
+            (void)progression_.tryClaimChestWindow(msg.itemId, msg.count, effectiveNowMs);
+        }
+        return false;
+    }
+    progression_.commitItemPickupDup(msg.originPlayerId, msg.eventId, effectiveNowMs);
+    ++counters_.itemPickupsApplied;
+    return true;
+}
+
+bool CoopSessionRunner::applyRewardDup(const RewardDupMsg& msg, PeerId fromPeer, uint32_t nonce) {
+    if (msg.originPlayerId == kInvalidPlayerId || msg.eventId == 0 || msg.kind > 1u) {
+        return false;
+    }
+    RewardDupMsg validated = msg;
+    if (cfg_.isHost) {
+        const DupNonceKey nonceKey{msg.originPlayerId, nonce, msg.eventId};
+        if (!seenHostRewardIntents_.insert(nonceKey).second) return false;
+        seenHostRewardOrder_.push_back(nonceKey);
+        if (seenHostRewardOrder_.size() > 4096) {
+            seenHostRewardIntents_.erase(seenHostRewardOrder_.front());
+            seenHostRewardOrder_.pop_front();
+        }
+        // Cap amounts authoritatively before rebroadcasting.
+        constexpr RewardCaps caps{};
+        if (validated.kind == 0u) {
+            validated.amount = std::min(validated.amount, caps.maxGoldPerKill);
+            validated.secondaryAmount = 0u;
+        } else {
+            validated.amount = std::min(validated.amount, caps.maxXpPerKill);
+            validated.secondaryAmount = std::min(validated.secondaryAmount, caps.maxDcpPerKill);
+        }
+        if (validated.amount == 0 && validated.secondaryAmount == 0) return false;
+        broadcast(validated, Channel::Events, fromPeer);
+    }
+    if (validated.originPlayerId == session_.localPlayerId()) return true;
+    const auto reserved = progression_.reserveRewardDup(validated);
+    if (!reserved) return false;
+    if (!adapter_.applyDuplicatedReward(*reserved)) {
+        progression_.abortRewardDup(validated.originPlayerId, validated.eventId);
+        return false;
+    }
+    progression_.commitRewardDup(validated.originPlayerId, validated.eventId);
+    ++counters_.rewardDupsApplied;
     return true;
 }
 

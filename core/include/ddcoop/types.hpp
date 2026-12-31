@@ -87,7 +87,7 @@ using Sha256Digest = std::array<uint8_t, 32>;
 struct GameBuildId {
     GameId game{GameId::Unknown};
     Sha256Digest exeSha256{};
-    uint32_t modVersion{1};
+    uint32_t modVersion{2};
 
     constexpr bool operator==(const GameBuildId& other) const noexcept {
         return game == other.game && exeSha256 == other.exeSha256 && modVersion == other.modVersion;

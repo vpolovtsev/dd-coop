@@ -33,16 +33,53 @@ Dd1CoopAdapter::Dd1CoopAdapter(const wchar_t* executable, const Log& log, SteamB
 
 namespace {
 using Word = std::uintptr_t;
+// One adapter drives the verified Steam tick. Serializer and update threads
+// outside that scope always validate independently. Cache negative lookups too.
+struct FrameCache {
+    bool active{};
+    std::optional<Word> players, sys, enemies;
+    std::array<std::optional<Word>, 4> actors;
+    std::optional<std::uint32_t> stage;
+    std::array<std::optional<ddcoop::ActorStateSample>, 2> samples;
+    struct Region { Word object{}, start{}, size{}; };
+    std::array<Region, 16> reads{};
+    unsigned next{};
+};
+thread_local FrameCache frame;
+
+void invalidateFrame() noexcept {
+    const bool active = frame.active;
+    frame = {};
+    frame.active = active;
+}
+
+template<class T, class Resolve>
+T oncePerFrame(std::optional<T>& cached, Resolve resolve) noexcept {
+    if (!frame.active) return resolve();
+    if (!cached) cached = resolve();
+    return *cached;
+}
+
 bool accessible(Word object, Word offset, size_t length, bool writing) noexcept {
     if (!object || offset > UINTPTR_MAX - object) return false;
     const Word address = object + offset;
     if (address % 4 || length > UINTPTR_MAX - address) return false;
+    if (frame.active && !writing) {
+        for (const auto& region : frame.reads) {
+            const Word delta = address - region.start;
+            if (region.object == object && delta < region.size && length <= region.size - delta) return true;
+        }
+    }
     MEMORY_BASIC_INFORMATION region{};
     const auto ptr = reinterpret_cast<const void*>(address);
-    return VirtualQuery(ptr, &region, sizeof(region)) && region.State == MEM_COMMIT &&
+    const bool valid = VirtualQuery(ptr, &region, sizeof(region)) && region.State == MEM_COMMIT &&
            !(region.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
            (!writing || (region.Protect & PAGE_READWRITE)) &&
            length <= region.RegionSize - (address - reinterpret_cast<Word>(region.BaseAddress));
+    if (valid && frame.active && !writing)
+        frame.reads[frame.next++ % frame.reads.size()] = {
+            object, reinterpret_cast<Word>(region.BaseAddress), region.RegionSize};
+    return valid;
 }
 
 bool copyBytes(void* destination, const void* source, size_t length) noexcept {
@@ -67,11 +104,17 @@ Word checkedObject(Word owner, Word offset, Word tableRva) noexcept {
     return object;
 }
 
+Word playerManager() noexcept {
+    return oncePerFrame(frame.players, [] { return checkedObject(imageBase, 0x014FA4EC, 0x0115F8B8); });
+}
+
 Word actorAt(unsigned slot) noexcept {
     if (slot >= 4) return 0;
-    const Word manager = checkedObject(imageBase, 0x014FA4EC, 0x0115F8B8);
-    const Word actor = checkedObject(manager, 0x99C + 4 * slot, slot ? 0x011E8468 : 0x011E90D0);
-    return manager && checkedObject(imageBase, 0x014FA4EC, 0x0115F8B8) == manager ? actor : 0;
+    return oncePerFrame(frame.actors[slot], [slot]() -> Word {
+        const Word manager = playerManager();
+        const Word actor = checkedObject(manager, 0x99C + 4 * slot, slot ? 0x011E8468 : 0x011E90D0);
+        return manager && playerManager() == manager ? actor : 0;
+    });
 }
 
 // DDDA slot 3: uPlayer 00B55DF2 and uCmc 00B534A2 call the same base
@@ -143,7 +186,9 @@ bool validEnemy(ddcoop::NetId id) noexcept {
 }
 
 // The test harness redirects imageBase to the same layout in its private image.
-Word enemyManager() noexcept { return checkedObject(imageBase, 0x014FA4B0, 0x0115BC60); }
+Word enemyManager() noexcept {
+    return oncePerFrame(frame.enemies, [] { return checkedObject(imageBase, 0x014FA4B0, 0x0115BC60); });
+}
 
 struct EnemyList {
     using Roster = std::array<Word, 1024>;
@@ -191,7 +236,15 @@ bool setDraw(Word actor, bool draw, bool& previous) noexcept {
     }
 }
 
-Word gameSys() noexcept { return checkedObject(imageBase, 0x014FA4BC, 0x0115DB00); }
+Word gameSys() noexcept {
+    return oncePerFrame(frame.sys, [] { return checkedObject(imageBase, 0x014FA4BC, 0x0115DB00); });
+}
+std::uint32_t stageNo() noexcept {
+    return oncePerFrame(frame.stage, [] {
+        std::uint32_t stage{};
+        return readField(gameSys(), 0x34, stage) ? stage : 0u;
+    });
+}
 constexpr Word cmc(unsigned index) noexcept { return 0xA7EC0 + index * 0x1660; }
 constexpr Word player = 0xA76D0, xpOffset = 0x2C4, dcpOffset = 0x344, goldOffset = 0x348;
 
@@ -219,11 +272,22 @@ ddcoop::NetId enemyId(unsigned i) noexcept {
     return {0, ddcoop::ActorKind::Enemy, static_cast<std::uint16_t>(i + 1)};
 }
 
-bool enemyPose(Word actor, Pose& pose) noexcept {
+constexpr float kMaxEnemyPairDistance = 30.0f;
+constexpr float kMaxEnemyPairDistanceSq = kMaxEnemyPairDistance * kMaxEnemyPairDistance;
+
+// Primary vtable RVA in .rdata uniquely identifies concrete uEnemy subclasses (e.g. uEm0100, uEmWolfBase)
+// identically across Host and Guest independently of ASLR or sEnemyManager slot ordering.
+bool enemyPoseAndArchetype(Word actor, Pose& pose, std::uint32_t& archetypeId) noexcept {
     Word table{};
-    return readField(actor, 0, table) && table != imageBase + 0x11E90D0 && table != imageBase + 0x11E8468 &&
-           readField(actor, poseOffset, pose) && outsideSaveRecords(actor + poseOffset, sizeof(pose)) &&
-           finite(pose.position) && validRotation(pose.rotation);
+    if (!readField(actor, 0, table) || table == imageBase + 0x11E90D0 || table == imageBase + 0x11E8468 ||
+        !readField(actor, poseOffset, pose) || !outsideSaveRecords(actor + poseOffset, sizeof(pose)) ||
+        !finite(pose.position) || !validRotation(pose.rotation)) return false;
+    archetypeId = inRdata(table) ? static_cast<std::uint32_t>(table - imageBase) : 0u;
+    return true;
+}
+
+bool rosterContains(std::span<const Word> members, Word actor) noexcept {
+    return actor != 0 && std::find(members.begin(), members.end(), actor) != members.end();
 }
 
 struct PodPatchHeader {
@@ -283,6 +347,25 @@ bool progress(Word sys, Word record, std::uint32_t& level, std::uint64_t& xp,
 }
 } // namespace
 
+void Dd1CoopAdapter::beginFrameCache() noexcept {
+    frame = {};
+    frame.active = !swapped_;
+}
+
+void Dd1CoopAdapter::endFrameCache() noexcept { frame = {}; }
+
+bool writeSupportPose(unsigned index, Word actor, ddcoop::Vec3 pos, ddcoop::Quat rot) noexcept {
+    // The actor may have been retired by the native call. Recheck the live
+    // slot and class before touching its transform, even on the tick thread.
+    const Word manager = checkedObject(imageBase, 0x014FA4EC, 0x0115F8B8);
+    std::array<Word, 4> actors{};
+    Word table{};
+    return index < 2 && actor && readField(manager, 0x99C, actors) && actors[index + 2] == actor &&
+           actors[0] != actor && actors[1] != actor && actors[3 - index] != actor &&
+           readField(actor, 0, table) && table == imageBase + 0x011E8468 &&
+           !dd1_hooks::isSaveWriteInProgress() && writePose(actor, pos, rot);
+}
+
 bool Dd1CoopAdapter::atSafePoint() const {
     return verified_ && dd1_hooks::gameThreadActive() && !dd1_hooks::isSaveWriteInProgress();
 }
@@ -322,21 +405,28 @@ ddcoop::CharacterProfileMsg Dd1CoopAdapter::captureLocalProfile(ddcoop::ActorKin
 }
 
 bool Dd1CoopAdapter::applyRemoteProfile(ddcoop::ActorHandle handle, const ddcoop::CharacterProfileMsg& profile) {
+    const auto reject = [&](const char* field, unsigned index, unsigned value) {
+        if (features_.nativeAppearanceWrites)
+            log_.write("event=dd1_profile_rejected handle=%u field=%s index=%u value=0x%08X",
+                       static_cast<unsigned>(handle), field, index, value);
+        return false;
+    };
     for (unsigned i = 0; i < puppets_.size(); ++i) {
         if (!handle || puppets_[i].handle != handle) continue;
         const auto& blob = profile.appearanceBlob;
         const bool tagged = blob.size() >= 4 && !std::memcmp(blob.data(), "DD1P", 4);
         PodPatchHeader header{};
         if (tagged) {
-            if (blob.size() < sizeof(header) || blob.size() > 512) return false;
+            if (blob.size() < sizeof(header) || blob.size() > 512) return reject("blobSize", i, blob.size());
             std::memcpy(&header, blob.data(), sizeof(header));
             // A peer cannot select another field (including a vptr) even inside the save prefix.
-            if (sizeof(header) + header.length != blob.size() ||
-                header.offset + header.length > kSafeEditCopyBytes ||
-                header.offset != kAppearanceOffset || header.length != sizeof(Appearance)) return false;
+            if (header.offset != kAppearanceOffset) return reject("offset", i, header.offset);
+            if (header.length != sizeof(Appearance)) return reject("length", i, header.length);
+            if (sizeof(header) + header.length != blob.size()) return reject("blobSize", i, blob.size());
         }
         puppets_[i].profile = profile;
-        if (!tagged || i >= 2 || swapped_ || !atSafePoint() || !sameParty()) return true;
+        if (!features_.nativeAppearanceWrites || !tagged || i >= 2 || swapped_ || !atSafePoint() || !sameParty())
+            return true;
 
         const Word record = cmc(i + 1);
         const Word offset = record + header.offset;
@@ -344,25 +434,26 @@ bool Dd1CoopAdapter::applyRemoteProfile(ddcoop::ActorHandle handle, const ddcoop
         Appearance before{}, patch{};
         std::memcpy(patch.data(), blob.data() + sizeof(header), sizeof(patch));
         // M4: Reject obviously out-of-range remote appearance/gear IDs (allowing 0xFFFFFFFF empty sentinel).
-        if (std::ranges::any_of(patch, [](std::uint32_t v) { return v > 0xFFFFu && v != UINT32_MAX; })) return false;
+        for (unsigned j = 0; j < patch.size(); ++j)
+            if (patch[j] > 0xFFFFu && patch[j] != UINT32_MAX) return reject("appearance", j, patch[j]);
         if (!readPawn(capturedSys_, i + 1, pawn) || !readField(capturedSys_, offset, before) ||
-            !accessible(capturedSys_, offset, sizeof(patch), true)) return false;
+            !accessible(capturedSys_, offset, sizeof(patch), true)) return reject("access", i, offset);
         if (!slotMutatedByCoop_[i]) {
-            if (!readField(capturedSys_, record, canonical_[i])) return false;
+            if (!readField(capturedSys_, record, canonical_[i])) return reject("canonical", i, record);
             canonicalIds_[i] = pawn.id;
         }
-        if (pawn.id != canonicalIds_[i] || !sameParty() || !atSafePoint()) return false;
+        if (pawn.id != canonicalIds_[i] || !sameParty() || !atSafePoint()) return reject("pawn", i, pawn.id);
         refreshNativeAppearance(i, before);
         auto* destination = reinterpret_cast<void*>(capturedSys_ + offset);
         if (!copyBytes(destination, patch.data(), sizeof(patch))) {
             copyBytes(destination, before.data(), sizeof(before));
-            return false;
+            return reject("write", i, offset);
         }
         profileEdits_[i] = patch;
         slotMutatedByCoop_[i] = true;
         return true;
     }
-    return false;
+    return reject("handle", static_cast<unsigned>(puppets_.size()), static_cast<unsigned>(handle));
 }
 
 void Dd1CoopAdapter::refreshNativeAppearance(unsigned i, const Appearance& current) noexcept {
@@ -397,6 +488,7 @@ ddcoop::ActorStateSample Dd1CoopAdapter::sampleLocal(ddcoop::NetId id) {
     if (!atSafePoint() || !id.valid() || id.index ||
         (id.kind != ddcoop::ActorKind::Arisen && id.kind != ddcoop::ActorKind::MainPawn)) return {};
     const unsigned slot = id.kind == ddcoop::ActorKind::Arisen ? 0u : 1u;
+    if (frame.active && frame.samples[slot]) return *frame.samples[slot];
     const Word actor = actorAt(slot);
     Pose pose{};
     struct Vitals { float hp, maxHp, whiteHp, stamina; } vitals{};
@@ -409,6 +501,7 @@ ddcoop::ActorStateSample Dd1CoopAdapter::sampleLocal(ddcoop::NetId id) {
     const bool hasMotion = readMotion(actor, motion);
     if (actorAt(slot) != actor) return {};
     ddcoop::ActorStateSample result{};
+    result.areaId = stageNo();
     result.position = pose.position;
     result.rotation = pose.rotation;
     result.flags |= 1;
@@ -436,12 +529,25 @@ ddcoop::ActorStateSample Dd1CoopAdapter::sampleLocal(ddcoop::NetId id) {
     const auto v = result.velocity;
     const float horizontal = v.x*v.x + v.z*v.z;
     result.locomotionState = std::abs(v.y) > 1.2f ? 3u : horizontal >= 16.f ? 2u : horizontal > .01f ? 1u : 0u;
+    if (frame.active) frame.samples[slot] = result;
     return result;
 }
 
 Dd1CoopAdapter::WorldStatus Dd1CoopAdapter::worldStatus() {
     WorldStatus status{};
     status.local = sampleLocal({1, ddcoop::ActorKind::Arisen, 0});
+    status.localStageNo = stageNo();
+    for (unsigned i = 0; i < puppets_.size(); ++i) {
+        auto& puppet = puppets_[i];
+        if (!puppet.handle) continue;
+        if (i < 2 && !actorAt(2 + i)) unbind(i, BindingState::MissingSupportPawn);
+        const float hp = std::isfinite(puppet.state.hp) ? std::max(0.f, puppet.state.hp) : 0.f;
+        const float maxHp = std::isfinite(puppet.state.maxHp) ? std::max(0.f, puppet.state.maxHp) : 0.f;
+        const bool downed = hp <= 0.0f && maxHp > 0.0f;
+        status.remotePuppets.push_back({puppet.profile.displayName, puppet.bindingState,
+                                        puppet.state.areaId, puppet.distanceMeters,
+                                        hp, maxHp, downed});
+    }
     status.mainPawnPresent = actorAt(1) != 0;
     status.mainPawnParkedLive = mainPawnParkedLive_ && status.mainPawnPresent;
     status.supportPawnsCount = (actorAt(2) ? 1u : 0u) + (actorAt(3) ? 1u : 0u);
@@ -471,7 +577,10 @@ void Dd1CoopAdapter::despawnPuppet(ddcoop::ActorHandle handle) {
     for (unsigned i = 0; i < puppets_.size(); ++i) {
         auto& puppet = puppets_[i];
         if (handle && puppet.handle == handle) {
-            if (i < 2) restoreProfile(i);
+            if (i < 2) {
+                dd1_hooks::setPuppetPose(i, {});
+                restoreProfile(i);
+            }
             puppet = {};
             refreshSuppression();
             return;
@@ -483,36 +592,81 @@ Word Dd1CoopAdapter::writableSupport(unsigned i) const noexcept {
     if (i >= 2 || !atSafePoint() || swapped_) return 0;
     const unsigned slot = 2 + i;
     const Word actor = actorAt(slot);
-    if (!accessible(actor, poseOffset, sizeof(Pose), true) || actor == actorAt(1) ||
+    if (!actor || actor == actorAt(0) || actor == actorAt(1) ||
         actor == actorAt(3 - i) || !sameParty() || actorAt(slot) != actor || !atSafePoint()) return 0;
     return actor;
 }
 
+void Dd1CoopAdapter::unbind(unsigned i, BindingState reason) noexcept {
+    auto& puppet = puppets_[i];
+    if (i < 2) dd1_hooks::setPuppetPose(i, {});
+    puppet.boundActor = puppet.motionActor = 0;
+    puppet.bindingState = reason;
+    puppet.distanceMeters = 0;
+}
+
+bool Dd1CoopAdapter::acceptPose(unsigned i, ddcoop::Vec3 position, std::uint32_t area) {
+    auto& puppet = puppets_[i];
+    const auto stage = stageNo();
+    if (area && stage && area != stage) {
+        unbind(i, BindingState::DifferentArea);
+        return false;
+    }
+    const auto local = sampleLocal({1, ddcoop::ActorKind::Arisen, 0});
+    const float distance = std::sqrt(lengthSquared(difference(position, local.position)));
+    if (!(local.flags & 1) || !std::isfinite(distance) || (!area && distance > 250.f)) {
+        unbind(i, BindingState::WaitingForPose);
+        return false;
+    }
+    puppet.distanceMeters = distance;
+    return true;
+}
+
 void Dd1CoopAdapter::applyState(ddcoop::ActorHandle handle, const ddcoop::ActorStateSample& sample) {
-    if (!(sample.flags & 1) || !canonicalValid_ || !validRotation(sample.rotation) || !atSafePoint()) return;
+    if (!canonicalValid_ || swapped_ || !atSafePoint()) return;
     // The runner has already interpolated this pose for the render tick.
     for (unsigned i = 0; i < puppets_.size(); ++i) {
         if (!handle || puppets_[i].handle != handle) continue;
         auto& puppet = puppets_[i];
         auto p = sample.position;
-        if (puppet.climbing && !climbPosition(puppet.climbTarget, puppet.climbOffset, p)) return;
-        if (!finite(p)) return;
+        if (!(sample.flags & 1) || !validRotation(sample.rotation) || !finite(p))
+            return unbind(i, BindingState::WaitingForPose);
         puppet.state = sample;
+        if (!acceptPose(i, p, sample.areaId)) return;
+        if (puppet.climbing) {
+            if (!climbPosition(puppet.climbTarget, puppet.climbOffset, p))
+                return unbind(i, BindingState::WaitingForPose);
+            if (!acceptPose(i, p, sample.areaId)) return;
+        }
         puppet.state.position = p;
-        if (i >= 2) return;
+        if (i >= 2) return; // X has no physical support seat.
         const Word actor = writableSupport(i);
-        if (!actor) return;
-        if ((puppet.climbing || p.x || p.y || p.z) && writePose(actor, p, sample.rotation))
-            ++liveTransformWrites_;
+        if (!actor) return unbind(i, actorAt(2 + i) ? BindingState::WaitingForPose : BindingState::MissingSupportPawn);
+        if ((!puppet.climbing && !p.x && !p.y && !p.z) || !writePose(actor, p, sample.rotation))
+            return unbind(i, BindingState::WaitingForPose);
+        ++liveTransformWrites_;
+        puppet.boundActor = actor;
+        puppet.bindingState = BindingState::Bound;
+        dd1_hooks::setPuppetPose(i, {actor, p, sample.rotation, true});
         const auto action = sample.activeActionId;
-        if (!action || action > UINT16_MAX ||
+        if (!features_.nativeMotionWrites || !action || action > UINT16_MAX ||
             (actor == puppet.motionActor && action == puppet.lastAppliedMotion)) return;
+        // cMotion::hasMotion (01057110) indexes a 12-byte entry by motion number.
         MotionFields fields{};
-        if (!readMotion(actor, fields) || !accessible(actor, motionOffset + 4, sizeof(fields), true) ||
+        Word count{}, entries{}, entry{};
+        float time{};
+        if (!readMotion(actor, fields) || !readField(actor, motionOffset + 0x134, count) || action >= count ||
+            !readField(actor, motionOffset + 0x138, entries) || !readField(entries, action * 12 + 4, entry) || !entry ||
+            !readField(actor, motionOffset + 0x40, time) || !std::isfinite(time) ||
+            !accessible(actor, motionOffset + 4, sizeof(fields), true) ||
+            !accessible(actor, motionOffset + 0x44, sizeof(time), true) ||
             actorAt(i + 2) != actor || !atSafePoint()) return;
+        // setMotionNo (010570B0) preserves existing bits including a latched 0x100.
         fields.number = static_cast<std::uint16_t>(action);
         fields.flags |= 0x0002;
-        if (copyBytes(reinterpret_cast<void*>(actor + motionOffset + 4), &fields, sizeof(fields))) {
+        if (time != 0.f) fields.flags |= 0x0100;
+        if (copyBytes(reinterpret_cast<void*>(actor + motionOffset + 4), &fields, sizeof(fields)) &&
+            copyBytes(reinterpret_cast<void*>(actor + motionOffset + 0x44), &time, sizeof(time))) {
             puppet.motionActor = actor;
             puppet.lastAppliedMotion = fields.number;
             ++liveMotionWrites_;
@@ -536,19 +690,25 @@ bool Dd1CoopAdapter::hasActiveEnemies() const noexcept {
 
 bool Dd1CoopAdapter::sampleHostEnemies(std::vector<ddcoop::EnemySnapshotMsg>& out) {
     out.clear();
-    if (!atSafePoint()) return false;
-    decltype(enemySlots_) sampled{};
+    if (!features_.enemySyncEnabled || !atSafePoint()) return false;
+    struct SampledHostEnemy {
+        Word actor{};
+        std::uint32_t archetypeId{};
+    };
+    std::array<SampledHostEnemy, enemyLimit> sampled{};
     EnemyList list{};
     if (!list.load()) {
-        for (unsigned i = 0; i < enemyLimit; ++i) bindEnemy(i, 0);
+        for (unsigned i = 0; i < enemyLimit; ++i) unbindEnemy(enemyId(i));
         return false;
     }
     for (unsigned i = 0; i < std::min(list.count, enemyLimit); ++i) {
         const Word actor = list.at(i);
         Pose pose{};
-        if (!enemyPose(actor, pose)) continue;
+        std::uint32_t archetypeId{};
+        if (!enemyPoseAndArchetype(actor, pose, archetypeId)) continue;
         ddcoop::EnemySnapshotMsg snap{};
         snap.enemyNetId = enemyId(i);
+        snap.archetypeId = archetypeId;
         snap.position = pose.position;
         snap.rotation = pose.rotation;
         snap.flags = 1;
@@ -556,75 +716,214 @@ bool Dd1CoopAdapter::sampleHostEnemies(std::vector<ddcoop::EnemySnapshotMsg>& ou
         if (enemyVitals(actor, vitals)) {
             snap.hp = vitals.hp;
             snap.maxHp = vitals.maxHp;
+            if (vitals.hp <= 0.f) snap.flags = 0;
         }
         if (list.at(i) != actor) continue;
         out.push_back(snap);
-        sampled[i] = actor;
+        sampled[i] = {actor, archetypeId};
     }
     if (!atSafePoint() || !list.stable()) {
         sampled = {};
         out.clear();
     }
-    for (unsigned i = 0; i < enemyLimit; ++i) bindEnemy(i, sampled[i]);
+    for (unsigned i = 0; i < enemyLimit; ++i) {
+        if (sampled[i].actor) bindEnemy(enemyId(i), sampled[i].actor, sampled[i].archetypeId);
+        else unbindEnemy(enemyId(i));
+    }
     return !out.empty();
 }
 
-void Dd1CoopAdapter::bindEnemy(unsigned i, Word actor) noexcept {
-    if (enemySlots_[i] == actor) return;
-    enemySlots_[i] = actor;
-    prevObservedGuestHp_[i].reset();
-    lastSyncedEnemyHp_[i].reset();
-    syncedLethal_[i] = nativeKillObserved_[i] = false;
+void Dd1CoopAdapter::unbindEnemy(ddcoop::NetId id) noexcept {
+    enemyInterp_.remove(id);
+    const auto it = boundEnemies_.find(id);
+    if (it == boundEnemies_.end()) return;
+    if (const auto rev = actorToEnemyNetId_.find(it->second.actor);
+        rev != actorToEnemyNetId_.end() && rev->second == id) {
+        actorToEnemyNetId_.erase(rev);
+    }
+    boundEnemies_.erase(it);
+}
+
+void Dd1CoopAdapter::bindEnemy(ddcoop::NetId id, Word actor, std::uint32_t archetypeId) {
+    if (!actor) {
+        unbindEnemy(id);
+        return;
+    }
+    if (const auto existing = boundEnemies_.find(id); existing != boundEnemies_.end()) {
+        if (existing->second.actor == actor) {
+            existing->second.archetypeId = archetypeId;
+            return;
+        }
+        unbindEnemy(id);
+    }
+    if (const auto rev = actorToEnemyNetId_.find(actor); rev != actorToEnemyNetId_.end()) {
+        unbindEnemy(rev->second);
+    }
+    boundEnemies_[id] = BoundEnemy{actor, archetypeId};
+    actorToEnemyNetId_[actor] = id;
 }
 
 bool Dd1CoopAdapter::nativeKillCredited(ddcoop::NetId id) const {
-    return !id.ownerPlayerId && id.index >= 1 && id.index <= enemyLimit && nativeKillObserved_[id.index - 1];
+    const auto it = boundEnemies_.find(id);
+    return it != boundEnemies_.end() && it->second.nativeKillObserved;
 }
 
 bool Dd1CoopAdapter::applyEnemySnapshot(const ddcoop::EnemySnapshotMsg& snap) {
+    if (!features_.enemySyncEnabled) return true;
     const auto id = snap.enemyNetId;
     if (!atSafePoint() || !validEnemy(id) || !finite(snap.position) || !finite(snap.velocity) ||
         !validRotation(snap.rotation) || !std::isfinite(snap.hp) || !std::isfinite(snap.maxHp)) return false;
-    if (mirroredEnemies_.size() >= 64 && !mirroredEnemies_.contains(id))
+    if (mirroredEnemies_.size() >= ddcoop::EnemyInterpolationRegistry::kDefaultMaxEnemies &&
+        !mirroredEnemies_.contains(id)) {
         mirroredEnemies_.erase(mirroredEnemies_.begin());
+    }
     mirroredEnemies_[id] = snap;
 
-    if (id.ownerPlayerId || !id.index || id.index > enemySlots_.size()) return true;
-    const unsigned i = id.index - 1u;
-    const Word actor = liveEnemy(i);
-    const Word mapped = enemySlots_[i];
-    // Guests do not sample the host list. Bind only a stable local entry with
-    // a readable pose, and drop a stale binding without writing its replacement.
-    Pose pose{};
-    if (!actor || (mapped && mapped != actor) || !enemyPose(actor, pose) || liveEnemy(i) != actor) {
-        bindEnemy(i, 0);
+    const ddcoop::SimTick effectiveTick = snap.tick ? snap.tick : 1u;
+    EnemyList list{};
+    EnemyList::Roster roster{};
+    if (!list.load() || !list.copyRoster(roster)) {
+        unbindEnemy(id);
         return true;
     }
-    bindEnemy(i, actor);
-    if (atSafePoint()) writePose(actor, snap.position, snap.rotation);
+    const unsigned activeCount = std::min<unsigned>(list.count, enemyLimit);
+    const auto members = std::span(roster).first(activeCount);
+
+    if (const auto existing = boundEnemies_.find(id); existing != boundEnemies_.end()) {
+        const Word mapped = existing->second.actor;
+        Pose curPose{};
+        std::uint32_t curArch{};
+        if (!rosterContains(members, mapped) || !enemyPoseAndArchetype(mapped, curPose, curArch) ||
+            curArch != snap.archetypeId || !list.stable()) {
+            // Drop stale bindings without immediately hijacking a replacement on this tick.
+            unbindEnemy(id);
+            return true;
+        }
+        existing->second.archetypeId = curArch;
+        enemyInterp_.push(snap, effectiveTick);
+        if (!existing->second.hasAppliedFirstPose) {
+            ddcoop::InterpolatedPose interp{};
+            if (enemyInterp_.sample(id, effectiveTick, interp) && interp.valid && atSafePoint() && list.stable() &&
+                writePose(mapped, interp.position, interp.rotation)) {
+                existing->second.hasAppliedFirstPose = true;
+            }
+        }
+        return true;
+    }
+
+    // Do not freshly pair a dead enemy snapshot to a living local enemy.
+    if ((snap.flags & 1u) == 0u || (snap.maxHp > 0.f && snap.hp <= 0.f)) return true;
+
+    Word bestActor{};
+    float bestDistSq = kMaxEnemyPairDistanceSq;
+    for (unsigned idx = 0; idx < activeCount; ++idx) {
+        const Word candidate = roster[idx];
+        if (!candidate || std::find(roster.begin(), roster.begin() + idx, candidate) != roster.begin() + idx)
+            continue;
+        if (actorToEnemyNetId_.contains(candidate)) continue;
+        Pose candPose{};
+        std::uint32_t candArch{};
+        if (!enemyPoseAndArchetype(candidate, candPose, candArch) || candArch != snap.archetypeId) continue;
+        EnemyVitals vitals{};
+        if (enemyVitals(candidate, vitals) && vitals.hp <= 0.f) continue;
+        const float distSq = lengthSquared(difference(candPose.position, snap.position));
+        if (!std::isfinite(distSq) || distSq > bestDistSq) continue;
+        bestDistSq = distSq;
+        bestActor = candidate;
+    }
+    if (!bestActor || !list.stable() || !atSafePoint()) return true;
+
+    bindEnemy(id, bestActor, snap.archetypeId);
+    enemyInterp_.push(snap, effectiveTick);
+    ddcoop::InterpolatedPose interp{};
+    if (enemyInterp_.sample(id, effectiveTick, interp) && interp.valid && atSafePoint() && list.stable() &&
+        writePose(bestActor, interp.position, interp.rotation)) {
+        boundEnemies_[id].hasAppliedFirstPose = true;
+    }
+    return true;
+}
+
+void Dd1CoopAdapter::tickEnemyInterpolation(double renderTick) {
+    if (!features_.enemySyncEnabled || !atSafePoint() || swapped_ || boundEnemies_.empty()) return;
+    EnemyList list{};
+    EnemyList::Roster roster{};
+    if (!list.load() || !list.copyRoster(roster)) return;
+    const auto members = std::span(roster).first(std::min<unsigned>(list.count, enemyLimit));
+    std::vector<ddcoop::NetId> stale;
+    for (auto& [id, bound] : boundEnemies_) {
+        Pose curPose{};
+        std::uint32_t curArch{};
+        if (!rosterContains(members, bound.actor) || !enemyPoseAndArchetype(bound.actor, curPose, curArch) ||
+            curArch != bound.archetypeId) {
+            stale.push_back(id);
+            continue;
+        }
+        ddcoop::InterpolatedPose interp{};
+        if (!enemyInterp_.sampleFractional(id, renderTick, interp) || !interp.valid) continue;
+        if (!atSafePoint() || !list.stable()) return;
+        if (writePose(bound.actor, interp.position, interp.rotation)) {
+            bound.hasAppliedFirstPose = true;
+        }
+    }
+    for (const auto& id : stale) unbindEnemy(id);
+}
+
+bool Dd1CoopAdapter::applyHostEnemyHitDelta(ddcoop::NetId enemyNetId, float damage, float& outNewHp) {
+    if (!features_.combatSyncEnabled || !atSafePoint() || swapped_ || !sameParty() ||
+        !validEnemy(enemyNetId) || !std::isfinite(damage) || damage <= 0.f) return false;
+    if (enemyNetId.ownerPlayerId || !enemyNetId.index || enemyNetId.index > enemyLimit) return false;
+    const auto it = boundEnemies_.find(enemyNetId);
+    if (it == boundEnemies_.end() || !it->second.actor) return false;
+    const unsigned slot = enemyNetId.index - 1u;
+    const Word actor = it->second.actor;
+    if (liveEnemy(slot) != actor) return false;
+    Pose curPose{};
+    std::uint32_t curArch{};
+    if (!enemyPoseAndArchetype(actor, curPose, curArch) || curArch != it->second.archetypeId) return false;
+    EnemyVitals vitals{};
+    const Word info = enemyVitals(actor, vitals);
+    if (!info || !accessible(info, 0x29C, sizeof(float), true)) return false;
+    const float newHp = std::max(0.f, vitals.hp - damage);
+    if (!std::isfinite(newHp) || liveEnemy(slot) != actor || !atSafePoint() ||
+        !copyBytes(reinterpret_cast<void*>(info + 0x29C), &newHp, sizeof(newHp))) return false;
+    outNewHp = newHp;
+    it->second.lastSyncedHp = newHp;
+    if (vitals.hp > 0.f && newHp <= 0.f) it->second.syncedLethal = true;
+    if (const auto mirror = mirroredEnemies_.find(enemyNetId); mirror != mirroredEnemies_.end()) {
+        mirror->second.hp = newHp;
+        if (newHp <= 0.f) mirror->second.flags &= 0xfeu;
+    }
+    log_.write("event=dd1_host_enemy_hit_delta target=%u dmg=%.1f liveBefore=%.1f newHp=%.1f",
+               static_cast<unsigned>(enemyNetId.index), damage, vitals.hp, newHp);
     return true;
 }
 
 bool Dd1CoopAdapter::applyDamageApplied(const ddcoop::DamageAppliedMsg& dmg) {
+    if (!features_.enemySyncEnabled) return true;
     if (!atSafePoint() || !validEnemy(dmg.targetNetId) || !std::isfinite(dmg.appliedDamage) ||
         !std::isfinite(dmg.newHp)) return false;
     const float hp = std::max(0.f, dmg.newHp);
-    const auto it = mirroredEnemies_.find(dmg.targetNetId);
-    if (it != mirroredEnemies_.end()) {
-        it->second.hp = hp;
-        if (!hp) it->second.flags &= 0xfeu;
+    const auto mirror = mirroredEnemies_.find(dmg.targetNetId);
+    if (mirror != mirroredEnemies_.end()) {
+        mirror->second.hp = hp;
+        if (!hp) mirror->second.flags &= 0xfeu;
     }
-    const auto id = dmg.targetNetId;
-    if (!id.ownerPlayerId && id.index && id.index <= enemyLimit && !swapped_ && sameParty()) {
-        const unsigned i = id.index - 1u;
-        const Word actor = enemySlots_[i];
-        if (actor && liveEnemy(i) == actor) {
+    const auto boundIt = boundEnemies_.find(dmg.targetNetId);
+    if (boundIt != boundEnemies_.end() && !swapped_ && sameParty()) {
+        const Word actor = boundIt->second.actor;
+        EnemyList list{};
+        EnemyList::Roster roster{};
+        Pose curPose{};
+        std::uint32_t curArch{};
+        if (actor && list.load() && list.copyRoster(roster) &&
+            rosterContains(std::span(roster).first(std::min<unsigned>(list.count, enemyLimit)), actor) &&
+            enemyPoseAndArchetype(actor, curPose, curArch) && curArch == boundIt->second.archetypeId) {
             EnemyVitals vitals{};
             const Word info = enemyVitals(actor, vitals);
-            if (info && accessible(info, 0x29C, sizeof(hp), true) && liveEnemy(i) == actor &&
+            if (info && accessible(info, 0x29C, sizeof(hp), true) && list.stable() &&
                 atSafePoint() && copyBytes(reinterpret_cast<void*>(info + 0x29C), &hp, sizeof(hp))) {
-                lastSyncedEnemyHp_[i] = hp;
-                if (hp <= 0.f) syncedLethal_[i] = true;
+                boundIt->second.lastSyncedHp = hp;
+                if (hp <= 0.f) boundIt->second.syncedLethal = true;
             }
         }
     }
@@ -633,15 +932,50 @@ bool Dd1CoopAdapter::applyDamageApplied(const ddcoop::DamageAppliedMsg& dmg) {
     return true;
 }
 
+bool Dd1CoopAdapter::applyEnemyKilled(ddcoop::NetId enemyNetId) {
+    if (!validEnemy(enemyNetId)) return false;
+    if (!features_.enemySyncEnabled) {
+        unbindEnemy(enemyNetId);
+        mirroredEnemies_.erase(enemyNetId);
+        return true;
+    }
+    if (!atSafePoint() || swapped_) return false;
+    bool paired = false;
+    bool zeroed = false;
+    if (const auto it = boundEnemies_.find(enemyNetId); it != boundEnemies_.end() && it->second.actor) {
+        paired = true;
+        const Word actor = it->second.actor;
+        const std::uint32_t expectedArch = it->second.archetypeId;
+        EnemyList list{};
+        EnemyList::Roster roster{};
+        Pose curPose{};
+        std::uint32_t curArch{};
+        if (sameParty() && list.load() && list.copyRoster(roster) &&
+            rosterContains(std::span(roster).first(std::min<unsigned>(list.count, enemyLimit)), actor) &&
+            enemyPoseAndArchetype(actor, curPose, curArch) && curArch == expectedArch) {
+            EnemyVitals vitals{};
+            const Word info = enemyVitals(actor, vitals);
+            constexpr float kZeroHp = 0.0f;
+            if (info && accessible(info, 0x29C, sizeof(kZeroHp), true) && list.stable() && atSafePoint() &&
+                copyBytes(reinterpret_cast<void*>(info + 0x29C), &kZeroHp, sizeof(kZeroHp))) {
+                zeroed = true;
+            }
+        }
+    }
+    unbindEnemy(enemyNetId);
+    mirroredEnemies_.erase(enemyNetId);
+    log_.write("event=dd1_enemy_killed target=%u paired=%d zeroed=%d",
+               static_cast<unsigned>(enemyNetId.index), paired ? 1 : 0, zeroed ? 1 : 0);
+    return true;
+}
+
 void Dd1CoopAdapter::resetCombat() noexcept {
     prevHostEnemies_ = {};
-    prevObservedGuestHp_ = {};
-    lastSyncedEnemyHp_ = {};
-    syncedLethal_ = {};
-    nativeKillObserved_ = {};
     lastPlayerPos_.reset();
     lastEnemyManager_ = 0;
-    enemySlots_ = {};
+    boundEnemies_.clear();
+    actorToEnemyNetId_.clear();
+    enemyInterp_.clear();
     mirroredEnemies_.clear();
 }
 
@@ -664,33 +998,35 @@ Dd1CoopAdapter::CombatTickSample Dd1CoopAdapter::sampleCombat(bool host, const d
     }
     lastEnemyManager_ = list.manager;
     const auto members = std::span(roster).first(list.count);
+    const auto activeMembers = std::span(roster).first(std::min<unsigned>(list.count, enemyLimit));
     decltype(prevHostEnemies_) current{};
     float nearest = 3.5f * 3.5f;
-    for (unsigned i = 0; i < enemyLimit; ++i) {
-        const Word actor = roster[i];
-        if (actor != enemySlots_[i]) {
-            bindEnemy(i, 0);
-            if (!host) continue;
-        }
-        if (!actor || std::find(roster.begin(), roster.begin() + i, actor) != roster.begin() + i) continue;
-        auto& next = current[i];
-        if (host) {
+    if (host) {
+        const unsigned scanCount = std::min<unsigned>(list.count, enemyLimit);
+        for (unsigned i = 0; i < enemyLimit; ++i) {
+            const auto id = enemyId(i);
+            const Word actor = i < scanCount ? roster[i] : 0u;
+            if (const auto it = boundEnemies_.find(id); it != boundEnemies_.end() && it->second.actor != actor) {
+                unbindEnemy(id);
+            }
+            if (!actor || std::find(roster.begin(), roster.begin() + i, actor) != roster.begin() + i) continue;
+            auto& next = current[i];
             // Keep the last known HP and pose if a dying actor loses its
             // transform before leaving the roster, even across slot moves.
             const auto old = std::ranges::find(prevHostEnemies_, actor, &HostEnemy::actor);
             if (old != prevHostEnemies_.end()) next = *old;
-        }
-        Pose pose{};
-        if (!enemyPose(actor, pose)) continue;
-        EnemyVitals vitals{};
-        const bool hasHp = enemyVitals(actor, vitals) != 0;
-        if (host) {
+            Pose pose{};
+            std::uint32_t archetypeId{};
+            if (!enemyPoseAndArchetype(actor, pose, archetypeId)) continue;
             // Combat can observe a new actor between host snapshots.
-            bindEnemy(i, actor);
+            bindEnemy(id, actor, archetypeId);
+            auto& bound = boundEnemies_[id];
+            EnemyVitals vitals{};
+            const bool hasHp = enemyVitals(actor, vitals) != 0;
             if (hasHp) {
                 if (next.hadHp && next.lastHp > 0 && vitals.hp <= 0) {
-                    if (!syncedLethal_[i]) nativeKillObserved_[i] = true;
-                    result.kills.push_back({enemyId(i), next.maxHp, next.lastPos});
+                    if (!bound.syncedLethal) bound.nativeKillObserved = true;
+                    result.kills.push_back({id, next.maxHp, next.lastPos});
                 }
                 next.lastHp = vitals.hp;
                 next.maxHp = vitals.maxHp;
@@ -698,24 +1034,47 @@ Dd1CoopAdapter::CombatTickSample Dd1CoopAdapter::sampleCombat(bool host, const d
             }
             next.actor = actor;
             next.lastPos = pose.position;
-        } else if (hasHp) {
-            auto& synced = lastSyncedEnemyHp_[i];
-            auto& observed = prevObservedGuestHp_[i];
-            if (observed && *observed > 0.f && vitals.hp <= 0.f && !syncedLethal_[i])
-                nativeKillObserved_[i] = true;
-            const float delta = synced.value_or(observed.value_or(vitals.hp)) - vitals.hp;
-            synced.reset();
-            observed = vitals.hp;
-            if (delta > .5f) result.hits.push_back({enemyId(i), delta, pose.position});
+            if (!local.activeActionId || (hasHp && vitals.hp <= 0)) continue;
+            const auto offset = difference(local.position, pose.position);
+            const float horizontal = offset.x * offset.x + offset.z * offset.z;
+            if (finite(offset) && offset.y > 1.2f && horizontal <= nearest) {
+                nearest = horizontal;
+                result.climbTarget = id;
+                result.climbOffset = offset;
+            }
         }
-        if (!local.activeActionId || (hasHp && vitals.hp <= 0)) continue;
-        const auto offset = difference(local.position, pose.position);
-        const float horizontal = offset.x * offset.x + offset.z * offset.z;
-        if (finite(offset) && offset.y > 1.2f && horizontal <= nearest) {
-            nearest = horizontal;
-            result.climbTarget = enemyId(i);
-            result.climbOffset = offset;
+    } else {
+        std::vector<ddcoop::NetId> stale;
+        for (auto& [id, bound] : boundEnemies_) {
+            Pose pose{};
+            std::uint32_t curArch{};
+            if (!rosterContains(activeMembers, bound.actor) || !enemyPoseAndArchetype(bound.actor, pose, curArch) ||
+                curArch != bound.archetypeId) {
+                stale.push_back(id);
+                continue;
+            }
+            EnemyVitals vitals{};
+            const bool hasHp = enemyVitals(bound.actor, vitals) != 0;
+            if (hasHp) {
+                auto& synced = bound.lastSyncedHp;
+                auto& observed = bound.prevObservedGuestHp;
+                if (observed && *observed > 0.f && vitals.hp <= 0.f && !bound.syncedLethal)
+                    bound.nativeKillObserved = true;
+                const float delta = synced.value_or(observed.value_or(vitals.hp)) - vitals.hp;
+                synced.reset();
+                observed = vitals.hp;
+                if (delta > .5f) result.hits.push_back({id, delta, pose.position});
+            }
+            if (!local.activeActionId || (hasHp && vitals.hp <= 0)) continue;
+            const auto offset = difference(local.position, pose.position);
+            const float horizontal = offset.x * offset.x + offset.z * offset.z;
+            if (finite(offset) && offset.y > 1.2f && horizontal <= nearest) {
+                nearest = horizontal;
+                result.climbTarget = id;
+                result.climbOffset = offset;
+            }
         }
+        for (const auto& id : stale) unbindEnemy(id);
     }
     EnemyList::Roster check;
     if (!list.stable() || !list.copyRoster(check) || !std::equal(members.begin(), members.end(), check.begin()) ||
@@ -736,16 +1095,20 @@ bool Dd1CoopAdapter::climbPosition(ddcoop::NetId target, ddcoop::Vec3 offset, dd
     if (it != mirroredEnemies_.end()) {
         position = it->second.position;
     } else {
-        if (target.ownerPlayerId || !target.index || target.index > enemySlots_.size()) return false;
-        const unsigned i = target.index - 1u;
-        const Word actor = enemySlots_[i];
-        if (!actor || liveEnemy(i) != actor || !readField(actor, poseOffset, position)) return false;
+        const auto bound = boundEnemies_.find(target);
+        if (bound == boundEnemies_.end() || !bound->second.actor) return false;
+        EnemyList list{};
+        EnemyList::Roster roster{};
+        if (!list.load() || !list.copyRoster(roster) ||
+            !rosterContains(std::span(roster).first(std::min<unsigned>(list.count, enemyLimit)), bound->second.actor) ||
+            !readField(bound->second.actor, poseOffset, position)) return false;
     }
     result = {position.x + offset.x, position.y + offset.y, position.z + offset.z};
     return finite(result);
 }
 
 bool Dd1CoopAdapter::applyClimbState(ddcoop::ActorHandle handle, const ddcoop::ClimbStateMsg& climb) {
+    if (!features_.combatSyncEnabled) return true;
     if (!atSafePoint() || !validEnemy(climb.targetEnemyNetId) || !finite(climb.localOffset)) return false;
     if (handle == ddcoop::kInvalidActorHandle) return true; // Local climber is engine-controlled.
     for (unsigned i = 0; i < puppets_.size(); ++i) {
@@ -754,10 +1117,16 @@ bool Dd1CoopAdapter::applyClimbState(ddcoop::ActorHandle handle, const ddcoop::C
         if (climb.attached) {
             ddcoop::Vec3 position{};
             if (!climbPosition(climb.targetEnemyNetId, climb.localOffset, position)) return false;
+            if (!acceptPose(i, position, puppet.state.areaId)) return false;
             if (i < 2) {
                 const Word actor = writableSupport(i);
-                if (!actor || !copyBytes(reinterpret_cast<void*>(actor + poseOffset), &position, sizeof(position)))
+                if (!actor || !accessible(actor, poseOffset, sizeof(position), true) ||
+                    !copyBytes(reinterpret_cast<void*>(actor + poseOffset), &position, sizeof(position))) {
+                    unbind(i, actorAt(2 + i) ? BindingState::WaitingForPose : BindingState::MissingSupportPawn);
                     return false;
+                }
+                if (actor == puppet.boundActor)
+                    dd1_hooks::setPuppetPose(i, {actor, position, puppet.state.rotation, true});
                 ++liveTransformWrites_;
             }
             puppet.state.position = position;
@@ -784,9 +1153,20 @@ void Dd1CoopAdapter::refreshSuppression() noexcept {
     } else if (main && savedMainDraw_.first == main && setDraw(main, savedMainDraw_.second, previous)) {
         savedMainDraw_ = {0, true};
     }
-    dd1_hooks::setSuppressedActors(parkedMainPawn_ ? main : 0,
-                                   active && puppets_[0].handle ? actorAt(2) : 0,
-                                   active && puppets_[1].handle ? actorAt(3) : 0);
+    dd1_hooks::setSuppressedMain(mainPawnParkedLive_ ? main : 0);
+    if (!active) return;
+    for (unsigned i = 0; i < 2; ++i) {
+        auto& puppet = puppets_[i];
+        if (!puppet.handle) continue;
+        const Word actor = actorAt(2 + i);
+        if (!actor) {
+            if (puppet.bindingState != BindingState::MissingSupportPawn) unbind(i, BindingState::MissingSupportPawn);
+        } else if (puppet.state.areaId && stageNo() && puppet.state.areaId != stageNo()) {
+            if (puppet.bindingState != BindingState::DifferentArea) unbind(i, BindingState::DifferentArea);
+        } else if (puppet.boundActor != actor && puppet.bindingState != BindingState::WaitingForPose) {
+            unbind(i, BindingState::WaitingForPose);
+        }
+    }
 }
 
 Word Dd1CoopAdapter::playerActor() const noexcept { return actorAt(0); }
@@ -811,6 +1191,8 @@ std::vector<std::uint32_t> Dd1CoopAdapter::canonicalRentalIds() const {
 }
 
 void Dd1CoopAdapter::invalidateParty() noexcept {
+    invalidateFrame();
+    dd1_hooks::clearPuppetPoses();
     bool allRestored = true;
     for (unsigned i = 0; i < 2; ++i) {
         if (!restoreProfile(i, false)) allRestored = false;
@@ -819,6 +1201,9 @@ void Dd1CoopAdapter::invalidateParty() noexcept {
     movement_ = {};
     for (auto& puppet : puppets_) {
         puppet.motionActor = puppet.lastAppliedMotion = 0;
+        puppet.bindingState = BindingState::WaitingForPose;
+        puppet.boundActor = 0;
+        puppet.distanceMeters = 0;
         puppet.state = {};
         puppet.climbOffset = {};
         puppet.climbing = false;
@@ -834,6 +1219,8 @@ void Dd1CoopAdapter::invalidateParty() noexcept {
 }
 
 bool Dd1CoopAdapter::invalidatePartyForSave() noexcept {
+    invalidateFrame();
+    dd1_hooks::clearPuppetPoses();
     bool allRestored = true;
     for (unsigned i = 0; i < 2; ++i) {
         if (profileEdits_[i]) {
@@ -859,6 +1246,9 @@ bool Dd1CoopAdapter::invalidatePartyForSave() noexcept {
     movement_ = {};
     for (auto& puppet : puppets_) {
         puppet.motionActor = puppet.lastAppliedMotion = 0;
+        puppet.bindingState = BindingState::WaitingForPose;
+        puppet.boundActor = 0;
+        puppet.distanceMeters = 0;
         puppet.state = {};
         puppet.climbOffset = {};
         puppet.climbing = false;
@@ -918,6 +1308,7 @@ bool Dd1CoopAdapter::captureParty(ddcoop::CanonicalPartySnapshot& snapshot, std:
 }
 
 bool Dd1CoopAdapter::beginPartyWrite() noexcept {
+    endFrameCache();
     // beginSave already owns the serializer count, so atSafePoint() would
     // always reject this transaction. Revalidate the original singleton here.
     if (swapped_ || !sameParty()) return false;
@@ -1008,6 +1399,7 @@ bool Dd1CoopAdapter::endPartyWrite() noexcept {
     // Restoring the live bytes restores the edit too. Sanitize every subsequent save.
     if (!ok) invalidateParty();
     swapped_ = false;
+    invalidateFrame();
     slotSwapped_ = {};
     for (auto& buf : live_) buf.fill(std::byte{0});
     return ok;
@@ -1106,7 +1498,7 @@ bool Dd1CoopAdapter::playVoice(ddcoop::ActorHandle handle, const ddcoop::VoiceGr
 }
 
 bool Dd1CoopAdapter::applyLocalRewards(const ddcoop::LocalRewardGrant& reward) {
-    if (!atSafePoint() || swapped_ || !sameParty()) return false;
+    if (!features_.combatSyncEnabled || !atSafePoint() || swapped_ || !sameParty()) return false;
     const bool payPawn = !reward.localEngineCredited || reward.mainPawnWasParked;
     const auto effArisenXp = reward.localEngineCredited ? 0u : reward.arisenXp;
     const auto effArisenDcp = reward.localEngineCredited ? 0u : reward.arisenDcp;

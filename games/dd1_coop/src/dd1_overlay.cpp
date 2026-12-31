@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <format>
+#include <tuple>
 #include <windowsx.h>
 
 namespace dd1 {
@@ -107,6 +109,76 @@ struct Button {
     const wchar_t* title;
     const char* command;
 };
+
+struct HudLine {
+    std::wstring text;
+    COLORREF color{};
+    bool operator==(const HudLine&) const = default;
+};
+
+std::vector<HudLine> hudLines(const OverlaySnapshot& view) {
+    std::vector<HudLine> lines;
+    bool missing{};
+    for (const auto& puppet : view.remotePuppets) {
+        const auto name = puppet.displayName.empty() ? L"Player" : wide(puppet.displayName);
+        switch (puppet.bindingState) {
+        case BindingState::MissingSupportPawn:
+            missing = true;
+            break;
+        case BindingState::DifferentArea:
+            lines.push_back({std::format(L"{} is in another area (Stage {} vs {})",
+                                         name, puppet.stageNo, view.localStageNo), gold});
+            break;
+        case BindingState::Bound:
+            if (puppet.downed) {
+                lines.push_back({std::format(L"{}  [DOWN]  \u2014  {:.1f} m", name, puppet.distanceMeters), coral});
+            } else if (puppet.maxHp > 0.0f) {
+                const bool low = puppet.hp < puppet.maxHp * 0.30f;
+                lines.push_back({std::format(L"{}  HP {:.0f}/{:.0f}  \u2014  {:.1f} m",
+                                             name, puppet.hp, puppet.maxHp, puppet.distanceMeters),
+                                 low ? gold : mint});
+            } else {
+                lines.push_back({std::format(L"{}  \u2014  {:.1f} m", name, puppet.distanceMeters), mint});
+            }
+            break;
+        case BindingState::WaitingForPose:
+            if (puppet.downed) {
+                lines.push_back({std::format(L"{}  [DOWN]", name), coral});
+            }
+            break;
+        }
+    }
+    if (missing) lines.push_back({L"Hire support pawn(s) at a Riftstone so all co-op players appear!", coral});
+    for (const auto& entry : view.subtitles)
+        lines.push_back({wide(entry.speakerLabel + ": \"" + entry.lineText + "\" " + entry.directionCue), ivory});
+    return lines;
+}
+
+auto panelFields(const OverlaySnapshot& v) {
+    return std::tie(v.backupVerifiedReal, v.guardActive, v.faulted, v.hostSpeaksIn3P, v.audioVoiceEnabled,
+                    v.extraPuppetActive, v.extraPuppetName, v.steamLobbyId, v.launchConnectLobbyId,
+                    v.pendingInviteLobbyId, v.steamMembersCount, v.activeHumanCount, v.slotRoles,
+                    v.state, v.transportMode, v.steamState, v.mainPawnMode);
+}
+
+struct Placement {
+    RECT rect{};
+    bool visible{};
+
+    void update(HWND window, bool show, RECT target) {
+        if (!show) {
+            if (visible) ShowWindow(window, SW_HIDE);
+            visible = false;
+            return;
+        }
+        if (visible && EqualRect(&rect, &target)) return;
+        if (SetWindowPos(window, HWND_TOPMOST, target.left, target.top, target.right - target.left,
+                         target.bottom - target.top, SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
+            rect = target;
+            visible = true;
+        }
+    }
+};
 constexpr Button buttons[]{
     {{310, 58, 492, 92}, L"Backup & Verify   F5", "verify_backup_default"},
     {{20, 106, 250, 142}, L"Host Steam Co-op   F6", "host_steam"},
@@ -128,7 +200,11 @@ struct Windows {
     HWND game{}, panel{}, bar{}, edit{};
     HFONT body{font(16, FW_MEDIUM)}, heading{font(24, FW_SEMIBOLD)}, subtitle{font(19, FW_SEMIBOLD)};
     OverlaySnapshot view;
-    bool open{};
+    bool open{}, previousOpen{};
+    Placement panelPlacement, barPlacement;
+    int hovered{-1};
+    std::vector<HudLine> lines;
+    std::wstring panelMessage;
     bool keys[6]{};
     std::wstring feedback;
     ULONGLONG feedbackUntil{};
@@ -155,7 +231,6 @@ struct Windows {
     void closePanel() {
         open = false;
         if (GetForegroundWindow() == panel && gameWindow(game)) SetForegroundWindow(game);
-        ShowWindow(panel, SW_HIDE);
     }
 
     void act(std::string_view command) {
@@ -219,9 +294,6 @@ struct Windows {
         label(dc, {20, 325, 240, 351}, L"Main Pawn   " + wide(view.mainPawnMode), muted);
         label(dc, {240, 325, 492, 351}, view.extraPuppetActive ? L"X   " + wide(view.extraPuppetName) :
               L"X   Inactive", view.extraPuppetActive ? mint : muted, DT_RIGHT);
-        POINT mouse{};
-        GetCursorPos(&mouse);
-        ScreenToClient(panel, &mouse);
         for (const auto& b : buttons) {
             const std::string_view cmd = b.command;
             if (cmd == "invited" && !invitation()) continue;
@@ -230,10 +302,10 @@ struct Windows {
             const bool checked = cmd == "hostVoice" ? view.hostSpeaksIn3P : view.audioVoiceEnabled;
             if (toggle) title += checked ? L"   ON" : L"   OFF";
             if (cmd == "invited") title += L"   " + std::to_wstring(invitation());
-            fill(dc, b.rect, PtInRect(&b.rect, mouse) ? RGB(66, 77, 86) : card);
+            fill(dc, b.rect, &b - buttons == hovered ? RGB(66, 77, 86) : card);
             label(dc, b.rect, title, toggle && checked ? mint : cmd == "host_steam" ? gold : ivory, DT_CENTER);
         }
-        label(dc, {20, 450, 492, 476}, feedbackUntil > GetTickCount64() ? feedback : wide(view.message), gold);
+        label(dc, {20, 450, 492, 476}, panelMessage, gold);
         label(dc, {20, 476, 492, 503}, L"F5 Backup   F6 Host   F7 Invite   F8 Callout   F9 Lobby   F10 Join", muted, DT_CENTER);
     }
 
@@ -256,9 +328,8 @@ struct Windows {
             else {
                 SelectObject(dc, subtitle);
                 int y = 5;
-                for (const auto& entry : view.subtitles) {
-                    label(dc, {10, y, area.right - 10, y + lineHeight},
-                          wide(entry.speakerLabel + ": \"" + entry.lineText + "\" " + entry.directionCue), ivory, DT_CENTER);
+                for (const auto& line : lines) {
+                    label(dc, {10, y, area.right - 10, y + lineHeight}, line.text, line.color, DT_CENTER);
                     y += lineHeight;
                 }
             }
@@ -330,7 +401,11 @@ struct Windows {
         POINT origin{};
         const bool visible = game && !IsIconic(game) && (foreground == game || (open && foreground == panel)) &&
                              GetClientRect(game, &client) && ClientToScreen(game, &origin);
-        view = runtime.overlaySnapshot();
+        auto next = runtime.overlaySnapshot();
+        auto nextMessage = feedbackUntil > GetTickCount64() ? feedback : wide(next.message);
+        const bool panelChanged = panelFields(next) != panelFields(view) || nextMessage != panelMessage;
+        panelMessage = std::move(nextMessage);
+        view = std::move(next);
         for (int i = 0; i < 6; ++i) {
             const bool down = (GetAsyncKeyState(VK_F5 + i) & 0x8000) != 0;
             const bool hit = down && !keys[i];
@@ -351,26 +426,35 @@ struct Windows {
                 act(hotkeys[i]);
             }
         }
-        if (!visible || view.testHarnessMode) {
-            ShowWindow(panel, SW_HIDE);
-            ShowWindow(bar, SW_HIDE);
-            return;
-        }
+        const bool show = visible && !view.testHarnessMode;
         const int center = origin.x + client.right / 2;
         const int bottom = origin.y + client.bottom;
-        const int barHeight = static_cast<int>(view.subtitles.size()) * lineHeight + 10;
-        constexpr UINT flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        if (open) {
-            SetWindowPos(panel, HWND_TOPMOST, center - width / 2, origin.y + std::max(0L, (client.bottom - height) / 2),
-                         width, height, flags);
+        const int top = origin.y + std::max(0L, (client.bottom - height) / 2);
+        panelPlacement.update(panel, show && open, {center - width / 2, top, center + width / 2, top + height});
+        int nextHovered = -1;
+        POINT mouse{};
+        if (panelPlacement.visible && GetCursorPos(&mouse) && ScreenToClient(panel, &mouse)) {
+            for (int i = 0; i < static_cast<int>(std::size(buttons)); ++i) {
+                if (PtInRect(&buttons[i].rect, mouse) &&
+                    (invitation() || std::string_view(buttons[i].command) != "invited")) nextHovered = i;
+            }
+        }
+        const bool hoverChanged = hovered != nextHovered;
+        hovered = nextHovered;
+        if (panelPlacement.visible && (panelChanged || hoverChanged || previousOpen != open))
             InvalidateRect(panel, nullptr, FALSE);
-        }
-        if (view.subtitles.empty()) ShowWindow(bar, SW_HIDE);
-        else {
-            const int w = std::clamp(client.right - 40L, 1L, 1080L);
-            SetWindowPos(bar, HWND_TOPMOST, center - w / 2, bottom - barHeight - 28, w, barHeight, flags);
-            InvalidateRect(bar, nullptr, FALSE);
-        }
+        previousOpen = open;
+
+        auto nextLines = hudLines(view);
+        const bool barChanged = nextLines != lines;
+        if (barChanged) lines = std::move(nextLines);
+        const int barHeight = static_cast<int>(lines.size()) * lineHeight + 10;
+        const int w = std::clamp(client.right - 40L, 1L, 1080L);
+        // Leave the lobby controls clickable on short displays.
+        const int y = bottom - barHeight - 28;
+        barPlacement.update(bar, show && !lines.empty() && (!open || y >= top + height),
+                            {center - w / 2, y, center - w / 2 + w, y + barHeight});
+        if (barPlacement.visible && barChanged) InvalidateRect(bar, nullptr, FALSE);
     }
 };
 

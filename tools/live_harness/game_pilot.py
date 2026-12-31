@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 from typing import Any
+import uuid
 
 import numpy as np
 from PIL import ImageGrab
@@ -69,22 +70,48 @@ def _discover_steam_save_dir(appid: str, env_var: str) -> Path:
     return Path(r"C:\Program Files (x86)\Steam\userdata") / "<STEAM_ID>" / appid
 
 
+def _discover_active_manifest(default_rel: Path, config_path: Path, env_var: str) -> Path:
+    override = os.environ.get(env_var, "").strip()
+    if override:
+        return Path(override)
+    if config_path.is_file():
+        try:
+            data = json.loads(config_path.read_text(encoding="utf-8"))
+            val = str(data.get("backupManifestPath", "")).strip()
+            if val and Path(val).is_file():
+                return Path(val)
+        except Exception:
+            pass
+    return REPO_ROOT / default_rel
+
+
+_DD1_EXE = Path(os.environ.get("DDCOOP_DD1_EXE", r"M:\SteamLibrary\steamapps\common\DDDA\DDDA.exe"))
+_DD2_EXE = Path(os.environ.get("DDCOOP_DD2_EXE", r"L:\SteamLibrary\steamapps\common\Dragons Dogma 2\DD2.exe"))
+
 GAMES: dict[str, GameConfig] = {
     "dd1": GameConfig(
         name="dd1",
         appid="367500",
         exe_name="DDDA.exe",
-        direct_exe=Path(os.environ.get("DDCOOP_DD1_EXE", r"M:\SteamLibrary\steamapps\common\DDDA\DDDA.exe")),
+        direct_exe=_DD1_EXE,
         save_dir=_discover_steam_save_dir("367500", "DDCOOP_DD1_SAVE_DIR"),
-        manifest=REPO_ROOT / "backups" / "initial_vanilla" / "dd1_367500" / "manifest.json",
+        manifest=_discover_active_manifest(
+            Path("backups/initial_vanilla/dd1_367500/manifest.json"),
+            _DD1_EXE.parent / "dd1_coop_config.json",
+            "DDCOOP_DD1_MANIFEST",
+        ),
     ),
     "dd2": GameConfig(
         name="dd2",
         appid="2054970",
         exe_name="DD2.exe",
-        direct_exe=Path(os.environ.get("DDCOOP_DD2_EXE", r"L:\SteamLibrary\steamapps\common\Dragons Dogma 2\DD2.exe")),
+        direct_exe=_DD2_EXE,
         save_dir=_discover_steam_save_dir("2054970", "DDCOOP_DD2_SAVE_DIR"),
-        manifest=REPO_ROOT / "backups" / "initial_vanilla" / "dd2_2054970" / "manifest.json",
+        manifest=_discover_active_manifest(
+            Path("backups/initial_vanilla/dd2_2054970/manifest.json"),
+            _DD2_EXE.parent / "reframework" / "data" / "dd2_coop_config.json",
+            "DDCOOP_DD2_MANIFEST",
+        ),
     ),
 }
 
@@ -241,6 +268,508 @@ class PROCESSENTRY32W(ctypes.Structure):
         ("dwFlags", wintypes.DWORD),
         ("szExeFile", wintypes.WCHAR * 260),
     ]
+
+
+# ---------------------------------------------------------------------------
+# Secondary 60 Hz monitor detection & placement + WASAPI per-PID audio mute
+# ---------------------------------------------------------------------------
+
+DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x00000001
+DISPLAY_DEVICE_PRIMARY_DEVICE = 0x00000004
+ENUM_CURRENT_SETTINGS = -1
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+
+
+class DISPLAY_DEVICEW(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("DeviceName", wintypes.WCHAR * 32),
+        ("DeviceString", wintypes.WCHAR * 128),
+        ("StateFlags", wintypes.DWORD),
+        ("DeviceID", wintypes.WCHAR * 128),
+        ("DeviceKey", wintypes.WCHAR * 128),
+    ]
+
+
+class POINTL(ctypes.Structure):
+    _fields_ = [
+        ("x", wintypes.LONG),
+        ("y", wintypes.LONG),
+    ]
+
+
+class _DEVMODEW_UNION(ctypes.Union):
+    _fields_ = [
+        ("dmPosition", POINTL),
+        ("_pad", ctypes.c_byte * 16),
+    ]
+
+
+class DEVMODEW(ctypes.Structure):
+    _fields_ = [
+        ("dmDeviceName", wintypes.WCHAR * 32),
+        ("dmSpecVersion", wintypes.WORD),
+        ("dmDriverVersion", wintypes.WORD),
+        ("dmSize", wintypes.WORD),
+        ("dmDriverExtra", wintypes.WORD),
+        ("dmFields", wintypes.DWORD),
+        ("_u", _DEVMODEW_UNION),
+        ("dmColor", ctypes.c_short),
+        ("dmDuplex", ctypes.c_short),
+        ("dmYResolution", ctypes.c_short),
+        ("dmTTOption", ctypes.c_short),
+        ("dmCollate", ctypes.c_short),
+        ("dmFormName", wintypes.WCHAR * 32),
+        ("dmLogPixels", wintypes.WORD),
+        ("dmBitsPerPel", wintypes.DWORD),
+        ("dmPelsWidth", wintypes.DWORD),
+        ("dmPelsHeight", wintypes.DWORD),
+        ("dmDisplayFlags", wintypes.DWORD),
+        ("dmDisplayFrequency", wintypes.DWORD),
+        ("dmICMMethod", wintypes.DWORD),
+        ("dmICMIntent", wintypes.DWORD),
+        ("dmMediaType", wintypes.DWORD),
+        ("dmDitherType", wintypes.DWORD),
+        ("dmReserved1", wintypes.DWORD),
+        ("dmReserved2", wintypes.DWORD),
+        ("dmPanningWidth", wintypes.DWORD),
+        ("dmPanningHeight", wintypes.DWORD),
+    ]
+
+
+user32.EnumDisplayDevicesW.argtypes = (
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    ctypes.POINTER(DISPLAY_DEVICEW),
+    wintypes.DWORD,
+)
+user32.EnumDisplayDevicesW.restype = wintypes.BOOL
+user32.EnumDisplaySettingsW.argtypes = (
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    ctypes.POINTER(DEVMODEW),
+)
+user32.EnumDisplaySettingsW.restype = wintypes.BOOL
+user32.SetWindowPos.argtypes = (
+    wintypes.HWND,
+    wintypes.HWND,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    wintypes.UINT,
+)
+user32.SetWindowPos.restype = wintypes.BOOL
+
+
+def enumerate_monitors() -> list[dict[str, Any]]:
+    """Enumerate all active desktop display devices via Win32 EnumDisplayDevicesW/EnumDisplaySettingsW."""
+    monitors: list[dict[str, Any]] = []
+    idx = 0
+    while True:
+        dd = DISPLAY_DEVICEW()
+        dd.cb = ctypes.sizeof(DISPLAY_DEVICEW)
+        if not user32.EnumDisplayDevicesW(None, idx, ctypes.byref(dd), 0):
+            break
+        idx += 1
+        if not (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP):
+            continue
+        dm = DEVMODEW()
+        dm.dmSize = ctypes.sizeof(DEVMODEW)
+        if not user32.EnumDisplaySettingsW(dd.DeviceName, ctypes.c_uint32(ENUM_CURRENT_SETTINGS).value, ctypes.byref(dm)):
+            continue
+        monitors.append(
+            {
+                "device": dd.DeviceName,
+                "description": dd.DeviceString,
+                "primary": bool(dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE),
+                "x": int(dm._u.dmPosition.x),
+                "y": int(dm._u.dmPosition.y),
+                "width": int(dm.dmPelsWidth),
+                "height": int(dm.dmPelsHeight),
+                "refresh_hz": int(dm.dmDisplayFrequency),
+            }
+        )
+    return monitors
+
+
+def detect_secondary_60hz_monitor() -> dict[str, Any]:
+    """Select secondary ~60 Hz monitor (with env overrides and (-3840, 0) fallback)."""
+    monitors = enumerate_monitors()
+    env_dev = os.environ.get("DDCOOP_MONITOR_DEVICE", "").strip()
+    env_pos = os.environ.get("DDCOOP_MONITOR_POS", "").strip()
+
+    chosen: dict[str, Any] | None = None
+    if env_dev:
+        for m in monitors:
+            if m["device"].lower() == env_dev.lower():
+                chosen = dict(m)
+                break
+    if chosen is None:
+        non_primary = [m for m in monitors if not m["primary"]]
+        hz60 = [m for m in non_primary if 55 <= int(m["refresh_hz"]) <= 65]
+        if hz60:
+            hz60.sort(key=lambda m: abs(int(m["refresh_hz"]) - 60))
+            chosen = dict(hz60[0])
+        elif non_primary:
+            chosen = dict(non_primary[0])
+
+    if chosen is None:
+        chosen = {
+            "device": r"\\.\DISPLAY1",
+            "description": "Fallback Secondary 60Hz",
+            "primary": False,
+            "x": -3840,
+            "y": 0,
+            "width": 3840,
+            "height": 2160,
+            "refresh_hz": 60,
+            "fallback": True,
+        }
+    else:
+        chosen["fallback"] = False
+
+    if env_pos and "," in env_pos:
+        try:
+            px, py = env_pos.split(",", 1)
+            chosen["x"] = int(px.strip())
+            chosen["y"] = int(py.strip())
+            chosen["env_pos_override"] = True
+        except ValueError:
+            pass
+
+    chosen["all_monitors"] = monitors
+    return chosen
+
+
+def move_window_to_secondary_60hz(hwnd: int, width: int = 1920, height: int = 1080) -> dict[str, Any]:
+    """Move and size hwnd onto the detected secondary 60 Hz monitor."""
+    mon = detect_secondary_60hz_monitor()
+    sec_x = int(mon["x"])
+    sec_y = int(mon["y"])
+    target_w = min(int(width), int(mon.get("width", width) or width)) if width > 0 else 1920
+    target_h = min(int(height), int(mon.get("height", height) or height)) if height > 0 else 1080
+    try:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    except Exception:
+        pass
+    ok = bool(user32.SetWindowPos(hwnd, 0, sec_x, sec_y, target_w, target_h, SWP_NOZORDER | SWP_NOACTIVATE))
+    err = 0 if ok else int(ctypes.get_last_error())
+    rect = None
+    try:
+        rect = get_window_rect(hwnd)
+    except Exception:
+        pass
+    return {
+        "ok": ok,
+        "error": err if not ok else None,
+        "device": mon["device"],
+        "x": sec_x,
+        "y": sec_y,
+        "width": target_w,
+        "height": target_h,
+        "refresh_hz": mon["refresh_hz"],
+        "fallback": mon.get("fallback", False),
+        "rect": rect,
+    }
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+    @classmethod
+    def from_str(cls, text: str) -> "GUID":
+        u = uuid.UUID(text)
+        b = u.bytes_le
+        g = cls()
+        ctypes.memmove(ctypes.byref(g), b, 16)
+        return g
+
+
+CLSID_MMDeviceEnumerator = GUID.from_str("BCDE0395-E52F-467C-8E3D-C4579291692E")
+IID_IMMDeviceEnumerator = GUID.from_str("A95664D2-9614-4F35-A746-DE8DB63617E6")
+IID_IAudioSessionManager2 = GUID.from_str("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")
+IID_IAudioSessionControl2 = GUID.from_str("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")
+IID_ISimpleAudioVolume = GUID.from_str("87CE5498-68D6-44E5-9215-6DA47EF883D8")
+
+COINIT_MULTITHREADED = 0x0
+CLSCTX_ALL = 0x17
+E_RENDER = 0
+E_CONSOLE = 0
+S_OK = 0
+S_FALSE = 1
+RPC_E_CHANGED_MODE = -2147417850  # 0x80010106
+
+ole32 = ctypes.WinDLL("ole32", use_last_error=False)
+ole32.CoInitializeEx.argtypes = (ctypes.c_void_p, wintypes.DWORD)
+ole32.CoInitializeEx.restype = ctypes.c_long
+ole32.CoUninitialize.argtypes = ()
+ole32.CoUninitialize.restype = None
+ole32.CoCreateInstance.argtypes = (
+    ctypes.POINTER(GUID),
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    ctypes.POINTER(GUID),
+    ctypes.POINTER(ctypes.c_void_p),
+)
+ole32.CoCreateInstance.restype = ctypes.c_long
+
+
+def _com_vtbl(ptr: ctypes.c_void_p) -> Any:
+    return ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+
+
+def _com_call(ptr: ctypes.c_void_p, index: int, restype: Any, argtypes: tuple[Any, ...], *args: Any) -> Any:
+    vtbl = _com_vtbl(ptr)
+    fn = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(vtbl[index])
+    return fn(ptr, *args)
+
+
+def _com_release(ptr: ctypes.c_void_p | None) -> None:
+    if ptr:
+        try:
+            _com_call(ptr, 2, wintypes.ULONG, ())
+        except Exception:
+            pass
+
+
+def _with_wasapi_sessions(target_pids: set[int] | None, mute_matches: bool) -> dict[str, Any]:
+    """Enumerate (and optionally mute target PIDs in) the default render endpoint's WASAPI sessions."""
+    hr_init = int(ole32.CoInitializeEx(None, COINIT_MULTITHREADED))
+    should_uninit = hr_init in (S_OK, S_FALSE)
+    if hr_init not in (S_OK, S_FALSE, RPC_E_CHANGED_MODE) and hr_init < 0:
+        return {"ok": False, "error": f"CoInitializeEx failed: HRESULT=0x{hr_init & 0xFFFFFFFF:08X}", "sessions": []}
+
+    enumerator = ctypes.c_void_p()
+    device = ctypes.c_void_p()
+    mgr2 = ctypes.c_void_p()
+    sess_enum = ctypes.c_void_p()
+    sessions: list[dict[str, Any]] = []
+    muted_pids: list[int] = []
+    matched_sessions = 0
+
+    try:
+        hr = int(
+            ole32.CoCreateInstance(
+                ctypes.byref(CLSID_MMDeviceEnumerator),
+                None,
+                CLSCTX_ALL,
+                ctypes.byref(IID_IMMDeviceEnumerator),
+                ctypes.byref(enumerator),
+            )
+        )
+        if hr < 0 or not enumerator.value:
+            return {"ok": False, "error": f"CoCreateInstance(MMDeviceEnumerator) failed: 0x{hr & 0xFFFFFFFF:08X}", "sessions": []}
+
+        # IMMDeviceEnumerator::GetDefaultAudioEndpoint (vtbl 4)
+        hr = int(
+            _com_call(
+                enumerator,
+                4,
+                ctypes.c_long,
+                (ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)),
+                E_RENDER,
+                E_CONSOLE,
+                ctypes.byref(device),
+            )
+        )
+        if hr < 0 or not device.value:
+            return {"ok": False, "error": f"GetDefaultAudioEndpoint failed: 0x{hr & 0xFFFFFFFF:08X}", "sessions": []}
+
+        # IMMDevice::Activate (vtbl 3)
+        hr = int(
+            _com_call(
+                device,
+                3,
+                ctypes.c_long,
+                (ctypes.POINTER(GUID), wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)),
+                ctypes.byref(IID_IAudioSessionManager2),
+                CLSCTX_ALL,
+                None,
+                ctypes.byref(mgr2),
+            )
+        )
+        if hr < 0 or not mgr2.value:
+            return {"ok": False, "error": f"IMMDevice::Activate(IAudioSessionManager2) failed: 0x{hr & 0xFFFFFFFF:08X}", "sessions": []}
+
+        # IAudioSessionManager2::GetSessionEnumerator (vtbl 5)
+        hr = int(
+            _com_call(
+                mgr2,
+                5,
+                ctypes.c_long,
+                (ctypes.POINTER(ctypes.c_void_p),),
+                ctypes.byref(sess_enum),
+            )
+        )
+        if hr < 0 or not sess_enum.value:
+            return {"ok": False, "error": f"GetSessionEnumerator failed: 0x{hr & 0xFFFFFFFF:08X}", "sessions": []}
+
+        # IAudioSessionEnumerator::GetCount (vtbl 3)
+        count = ctypes.c_int(0)
+        hr = int(_com_call(sess_enum, 3, ctypes.c_long, (ctypes.POINTER(ctypes.c_int),), ctypes.byref(count)))
+        if hr < 0:
+            return {"ok": False, "error": f"GetCount failed: 0x{hr & 0xFFFFFFFF:08X}", "sessions": []}
+
+        for i in range(int(count.value)):
+            ctrl = ctypes.c_void_p()
+            ctrl2 = ctypes.c_void_p()
+            vol = ctypes.c_void_p()
+            try:
+                # IAudioSessionEnumerator::GetSession (vtbl 4)
+                hr_s = int(
+                    _com_call(
+                        sess_enum,
+                        4,
+                        ctypes.c_long,
+                        (ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)),
+                        i,
+                        ctypes.byref(ctrl),
+                    )
+                )
+                if hr_s < 0 or not ctrl.value:
+                    continue
+
+                # IUnknown::QueryInterface -> IAudioSessionControl2 (vtbl 0)
+                hr_q2 = int(
+                    _com_call(
+                        ctrl,
+                        0,
+                        ctypes.c_long,
+                        (ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)),
+                        ctypes.byref(IID_IAudioSessionControl2),
+                        ctypes.byref(ctrl2),
+                    )
+                )
+                if hr_q2 < 0 or not ctrl2.value:
+                    continue
+
+                pid_val = wintypes.DWORD(0)
+                hr_pid = int(
+                    _com_call(ctrl2, 14, ctypes.c_long, (ctypes.POINTER(wintypes.DWORD),), ctypes.byref(pid_val))
+                )
+                if hr_pid < 0:
+                    continue
+                sess_pid = int(pid_val.value)
+                is_sys = int(_com_call(ctrl2, 15, ctypes.c_long, ())) == S_OK
+
+                # IUnknown::QueryInterface -> ISimpleAudioVolume (vtbl 0)
+                hr_vol = int(
+                    _com_call(
+                        ctrl,
+                        0,
+                        ctypes.c_long,
+                        (ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)),
+                        ctypes.byref(IID_ISimpleAudioVolume),
+                        ctypes.byref(vol),
+                    )
+                )
+                muted_state = None
+                if hr_vol >= 0 and vol.value:
+                    mute_flag = wintypes.BOOL(0)
+                    if int(_com_call(vol, 6, ctypes.c_long, (ctypes.POINTER(wintypes.BOOL),), ctypes.byref(mute_flag))) >= 0:
+                        muted_state = bool(mute_flag.value)
+
+                    if mute_matches and target_pids and sess_pid in target_pids:
+                        matched_sessions += 1
+                        hr_set = int(
+                            _com_call(
+                                vol,
+                                5,
+                                ctypes.c_long,
+                                (wintypes.BOOL, ctypes.c_void_p),
+                                wintypes.BOOL(1),
+                                None,
+                            )
+                        )
+                        if hr_set >= 0:
+                            verify_flag = wintypes.BOOL(0)
+                            if (
+                                int(
+                                    _com_call(
+                                        vol,
+                                        6,
+                                        ctypes.c_long,
+                                        (ctypes.POINTER(wintypes.BOOL),),
+                                        ctypes.byref(verify_flag),
+                                    )
+                                )
+                                >= 0
+                                and bool(verify_flag.value)
+                            ):
+                                muted_state = True
+                                if sess_pid not in muted_pids:
+                                    muted_pids.append(sess_pid)
+
+                sessions.append({"pid": sess_pid, "is_system_sounds": is_sys, "muted": muted_state})
+            finally:
+                _com_release(vol)
+                _com_release(ctrl2)
+                _com_release(ctrl)
+
+        return {
+            "ok": True,
+            "coinit_hr": hr_init,
+            "session_count": int(count.value),
+            "sessions": sessions,
+            "matched_sessions": matched_sessions,
+            "muted_pids": muted_pids,
+        }
+    finally:
+        _com_release(sess_enum)
+        _com_release(mgr2)
+        _com_release(device)
+        _com_release(enumerator)
+        if should_uninit:
+            ole32.CoUninitialize()
+
+
+def enumerate_audio_sessions() -> dict[str, Any]:
+    """Safely enumerate active WASAPI audio sessions without mutating any volume or mute state."""
+    return _with_wasapi_sessions(target_pids=None, mute_matches=False)
+
+
+def mute_process_audio(pid: int | list[int] | set[int], timeout_sec: float = 10.0) -> dict[str, Any]:
+    """Mute ONLY the WASAPI audio session(s) belonging to target PID(s), never master volume."""
+    if isinstance(pid, int):
+        target_pids = {int(pid)} if pid > 0 else set()
+    else:
+        target_pids = {int(p) for p in pid if int(p) > 0}
+    if not target_pids:
+        return {"muted": False, "target_pids": [], "error": "no_target_pids"}
+
+    deadline = time.monotonic() + max(0.1, float(timeout_sec))
+    attempts = 0
+    last_res: dict[str, Any] = {}
+    while True:
+        attempts += 1
+        last_res = _with_wasapi_sessions(target_pids=target_pids, mute_matches=True)
+        muted_pids = last_res.get("muted_pids", [])
+        if last_res.get("ok") and muted_pids:
+            return {
+                "muted": True,
+                "target_pids": sorted(target_pids),
+                "muted_pids": muted_pids,
+                "matched_sessions": last_res.get("matched_sessions", 0),
+                "attempts": attempts,
+            }
+        if time.monotonic() >= deadline:
+            return {
+                "muted": False,
+                "target_pids": sorted(target_pids),
+                "muted_pids": muted_pids,
+                "matched_sessions": last_res.get("matched_sessions", 0),
+                "attempts": attempts,
+                "error": last_res.get("error") or "audio_session_not_found_for_pid",
+            }
+        time.sleep(0.25)
 
 
 def find_pids_by_exe(exe_name: str) -> list[int]:
@@ -1140,12 +1669,18 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
 
     dd1_saves = run_check_saves("dd1")
     dd2_saves = run_check_saves("dd2")
+    monitor_info = detect_secondary_60hz_monitor()
+    audio_info = enumerate_audio_sessions()
+    monitor_ok = bool(monitor_info.get("device")) and isinstance(monitor_info.get("x"), int)
+    audio_ok = bool(audio_info.get("ok"))
 
     all_ok = (
         input_struct_ok
         and scancodes_ok
         and screenshot_ok
         and bool(screenshot_info.get("cleaned_up"))
+        and monitor_ok
+        and audio_ok
         and dd1_saves["ok"]
         and dd2_saves["ok"]
     )
@@ -1160,6 +1695,10 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
             "scancode_errors": scancode_errors,
             "screenshot_ok": screenshot_ok,
             "screenshot": screenshot_info,
+            "monitor_ok": monitor_ok,
+            "monitor": monitor_info,
+            "audio_sessions_ok": audio_ok,
+            "audio_sessions": audio_info,
             "saves": {
                 "dd1": dd1_saves,
                 "dd2": dd2_saves,
@@ -1253,6 +1792,25 @@ def _hash_save_dir(save_dir: Path) -> dict[str, dict[str, Any]]:
     return result
 
 
+def _replace_ini_kv(raw_text: str, updates: dict[str, str]) -> str:
+    """Replace existing INI key=value lines verbatim where found while preserving line endings."""
+    lines = raw_text.splitlines(keepends=True)
+    out: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+        body = line[: len(line) - len(eol)] if eol else line
+        if "=" in body and not body.lstrip().startswith(("[", ";", "#")):
+            k, _v = body.split("=", 1)
+            key = k.strip()
+            if key in updates:
+                out.append(f"{key}={updates[key]}{eol}")
+                seen.add(key)
+                continue
+        out.append(line)
+    return "".join(out)
+
+
 def _backup_dd1_config_windowed(summary: dict[str, Any]) -> tuple[Path | None, Path | None, bytes | None]:
     local_app = os.environ.get("LOCALAPPDATA", "")
     if not local_app:
@@ -1261,36 +1819,262 @@ def _backup_dd1_config_windowed(summary: dict[str, Any]) -> tuple[Path | None, P
     if not cand_cfg.is_file():
         return None, None, None
     raw = cand_cfg.read_bytes()
-    if b"FullScreen=ON" not in raw:
+    if os.environ.get("DDCOOP_DD1_KEEP_FULLSCREEN", "").strip() == "1":
+        summary["dd1_keep_fullscreen"] = True
         return None, None, None
+    mon = detect_secondary_60hz_monitor()
+    sec_x = int(mon["x"])
+    sec_y = int(mon["y"])
     bak_cfg = cand_cfg.with_name(cand_cfg.name + ".ddcoop_bak")
     bak_cfg.write_bytes(raw)
-    cand_cfg.write_bytes(raw.replace(b"FullScreen=ON", b"FullScreen=OFF", 1))
+    text = raw.decode("utf-8", errors="surrogateescape")
+    updated = _replace_ini_kv(
+        text,
+        {
+            "FullScreen": "OFF",
+            "Resolution": "1920x1080",
+            "RefreshRate": "60.00Hz",
+            "MainX": str(sec_x),
+            "MainY": str(sec_y),
+        },
+    )
+    cand_cfg.write_bytes(updated.encode("utf-8", errors="surrogateescape"))
     summary["dd1_config_temp_windowed"] = True
+    summary["dd1_config_target_monitor"] = {
+        "device": mon["device"],
+        "x": sec_x,
+        "y": sec_y,
+        "resolution": "1920x1080",
+        "refresh_rate": "60.00Hz",
+    }
     return cand_cfg, bak_cfg, raw
 
 
-def _restore_dd1_config(
-    dd1_config_path: Path | None,
-    dd1_config_bak_path: Path | None,
-    dd1_config_orig_bytes: bytes | None,
+def _detect_secondary_monitor_friendly_name(mon_device: str) -> tuple[str | None, int]:
+    """Resolve WMI friendly monitor name (e.g. 'LG HDR 4K') and non-primary DXGI index."""
+    hw_id = ""
+    try:
+        disp = win32api.EnumDisplayDevices(mon_device, 0)
+        parts = str(getattr(disp, "DeviceID", "") or "").split("\\")
+        if len(parts) >= 2:
+            hw_id = parts[1].strip().upper()
+    except Exception:
+        pass
+    friendly: str | None = None
+    try:
+        ps_cmd = (
+            "Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorID | "
+            "ForEach-Object { "
+            "$n = ($_.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ }) -join ''; "
+            "\"$($_.InstanceName)|$n\" }"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                if "|" not in line:
+                    continue
+                inst, name = line.split("|", 1)
+                name = name.strip()
+                if name and hw_id and hw_id in inst.upper():
+                    friendly = name
+                    break
+    except Exception:
+        pass
+    # On Windows DXGI, primary adapter output is index 0; secondary non-primary is index 1.
+    return friendly, 1
+
+
+def _dd2_window_rect_path(cfg: GameConfig) -> Path:
+    return cfg.direct_exe.parent / "reframework" / "data" / "dd2_coop_window_rect.txt"
+
+
+def _backup_dd2_config_windowed(
+    cfg: GameConfig,
+    summary: dict[str, Any],
+) -> tuple[Path | None, Path | None, bytes | None]:
+    mon = detect_secondary_60hz_monitor()
+    sec_x = int(mon["x"])
+    sec_y = int(mon["y"])
+    friendly, dxgi_idx = _detect_secondary_monitor_friendly_name(str(mon["device"]))
+    rect_path = _dd2_window_rect_path(cfg)
+    try:
+        rect_path.parent.mkdir(parents=True, exist_ok=True)
+        rect_path.write_text(f"{sec_x} {sec_y} 1920 1080\n", encoding="utf-8")
+    except OSError:
+        pass
+
+    cand_cfg = cfg.direct_exe.parent / "config.ini"
+    if not cand_cfg.is_file():
+        return None, None, None
+    raw = cand_cfg.read_bytes()
+    bak_cfg = cand_cfg.with_name(cand_cfg.name + ".ddcoop_bak")
+    bak_cfg.write_bytes(raw)
+    text = raw.decode("utf-8", errors="surrogateescape")
+    updates: dict[str, str] = {
+        "WindowMode": "Windowed",
+        "FullScreenMode": "false",
+        "DeviceInstanceName": str(mon["device"]),
+    }
+    if friendly:
+        updates["TargetDisplay"] = f"{dxgi_idx}:{friendly}"
+        updates["DisplayName"] = friendly
+    updated = _replace_ini_kv(text, updates)
+    cand_cfg.write_bytes(updated.encode("utf-8", errors="surrogateescape"))
+    summary["dd2_config_temp_windowed"] = True
+    summary["dd2_config_target_monitor"] = {
+        "device": mon["device"],
+        "friendly_name": friendly,
+        "dxgi_index": dxgi_idx,
+        "x": sec_x,
+        "y": sec_y,
+    }
+    return cand_cfg, bak_cfg, raw
+
+
+def _restore_ini_config(
+    config_path: Path | None,
+    config_bak_path: Path | None,
+    config_orig_bytes: bytes | None,
+    label: str,
     summary: dict[str, Any],
     errors: list[str],
 ) -> None:
-    if dd1_config_path is None or dd1_config_orig_bytes is None:
+    if label == "dd2":
+        try:
+            _dd2_window_rect_path(GAMES["dd2"]).unlink(missing_ok=True)
+        except OSError:
+            pass
+    if config_path is None or config_orig_bytes is None:
         return
+    key = f"{label}_config_restored"
     try:
-        dd1_config_path.write_bytes(dd1_config_orig_bytes)
-        if dd1_config_path.read_bytes() == dd1_config_orig_bytes:
-            if dd1_config_bak_path is not None:
-                dd1_config_bak_path.unlink(missing_ok=True)
-            summary["dd1_config_restored"] = True
+        config_path.write_bytes(config_orig_bytes)
+        if config_path.read_bytes() == config_orig_bytes:
+            if config_bak_path is not None:
+                config_bak_path.unlink(missing_ok=True)
+            summary[key] = True
         else:
-            errors.append("DD1 config.ini restore verification failed")
-            summary["dd1_config_restored"] = False
+            errors.append(f"{label.upper()} config.ini restore verification failed")
+            summary[key] = False
     except OSError as exc:
-        errors.append(f"Failed to restore DD1 config.ini: {exc}")
-        summary["dd1_config_restored"] = False
+        errors.append(f"Failed to restore {label.upper()} config.ini: {exc}")
+        summary[key] = False
+
+
+def _prepare_game_temp_config(
+    game: str,
+    cfg: GameConfig,
+    summary: dict[str, Any],
+) -> tuple[Path | None, Path | None, bytes | None]:
+    if game == "dd1":
+        return _backup_dd1_config_windowed(summary)
+    if game == "dd2":
+        return _backup_dd2_config_windowed(cfg, summary)
+    return None, None, None
+
+
+def _place_and_mute_launched_game(
+    game: str,
+    cfg: GameConfig,
+    win: WindowInfo,
+    summary: dict[str, Any],
+) -> None:
+    keep_dd1_fs = (game == "dd1") and (os.environ.get("DDCOOP_DD1_KEEP_FULLSCREEN", "").strip() == "1")
+    if not keep_dd1_fs:
+        res = move_window_to_secondary_60hz(win.hwnd, width=1920, height=1080)
+        if not res.get("ok") and game == "dd2":
+            try:
+                send_cmd_and_wait_consumed(
+                    game,
+                    f"move_window {int(res['x'])} {int(res['y'])} 1920 1080",
+                    timeout_sec=5.0,
+                )
+                time.sleep(0.3)
+                rect = get_window_rect(win.hwnd)
+                res["in_process_move"] = True
+                res["rect"] = rect
+                res["ok"] = rect[0] < 0
+            except Exception as exc:
+                res["in_process_error"] = str(exc)
+        summary["monitor_placement"] = res
+    pids = find_pids_by_exe(cfg.exe_name) or [win.pid]
+    mute_res = mute_process_audio(pids, timeout_sec=10.0)
+    summary["audio_mute"] = mute_res
+    summary["muted"] = bool(mute_res.get("muted", False))
+
+
+def _refresh_place_and_mute(
+    game: str,
+    cfg: GameConfig,
+    win: WindowInfo,
+    summary: dict[str, Any],
+) -> None:
+    keep_dd1_fs = (game == "dd1") and (os.environ.get("DDCOOP_DD1_KEEP_FULLSCREEN", "").strip() == "1")
+    if not keep_dd1_fs:
+        cur_win = find_game_window(find_pids_by_exe(cfg.exe_name)) or win
+        res = move_window_to_secondary_60hz(cur_win.hwnd, width=1920, height=1080)
+        if not res.get("ok") and game == "dd2":
+            try:
+                send_cmd_and_wait_consumed(
+                    game,
+                    f"move_window {int(res['x'])} {int(res['y'])} 1920 1080",
+                    timeout_sec=5.0,
+                )
+                time.sleep(0.3)
+                rect = get_window_rect(cur_win.hwnd)
+                res["in_process_move"] = True
+                res["rect"] = rect
+                res["ok"] = rect[0] < 0
+            except Exception as exc:
+                res["in_process_error"] = str(exc)
+        summary["monitor_placement"] = res
+    if not summary.get("muted"):
+        pids = find_pids_by_exe(cfg.exe_name) or [win.pid]
+        mute_res = mute_process_audio(pids, timeout_sec=8.0)
+        summary["audio_mute"] = mute_res
+        summary["muted"] = bool(mute_res.get("muted", False))
+
+
+def _extract_milestone_f_metrics(status: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(status, dict):
+        return {}
+    keys = (
+        "maxTickUs",
+        "avgTickUs",
+        "slowTicksOver5ms",
+        "profilesReceived",
+        "profilesApplied",
+        "profilesRejected",
+        "itemPickupsApplied",
+        "rewardDupsApplied",
+        "worldStatesApplied",
+        "dialogueEventsApplied",
+        "enemyDeathsApplied",
+        "enemySnapshotsSent",
+        "enemySnapshotsReceived",
+        "hitsApplied",
+        "lootDropsApplied",
+        "questsSynced",
+        "rewardsApplied",
+        "voiceGrantsApplied",
+        "snapshotsSent",
+        "snapshotsReceived",
+        "remotePuppets",
+        "remoteActors",
+        "subtitles",
+        "dialogueLines",
+        "hostWorldTime",
+        "hostWeather",
+        "hasHostPose",
+        "safeWarpCount",
+    )
+    return {k: status.get(k) for k in keys if k in status}
 
 
 def _launch_via_steam_wait_window(cfg: GameConfig, timeout_sec: float = 120.0) -> WindowInfo | None:
@@ -1312,6 +2096,7 @@ def _spawn_live_peer_bot(
     pid_num: int,
     tmp_dir: Path,
     duration_ms: int = 120000,
+    scenario: str = "live_peer",
 ) -> dict[str, Any]:
     ready_p = tmp_dir / f"bot_{pid_num}_ready.json"
     status_p = tmp_dir / f"bot_{pid_num}_status.json"
@@ -1322,7 +2107,7 @@ def _spawn_live_peer_bot(
         "--role",
         "guest",
         "--scenario",
-        "live_peer",
+        scenario,
         "--game",
         game,
         "--port",
@@ -1351,6 +2136,62 @@ def _spawn_live_peer_bot(
     proc = subprocess.Popen(cmd)
     return {
         "player_id": pid_num,
+        "scenario": scenario,
+        "proc": proc,
+        "ready_file": ready_p,
+        "status_file": status_p,
+        "result_file": result_p,
+        "stop_file": stop_p,
+    }
+
+
+def _spawn_friend_host_bot(
+    bot_exe: Path,
+    game: str,
+    port: int,
+    tmp_dir: Path,
+    duration_ms: int = 240000,
+    sim_peers: int = 0,
+) -> dict[str, Any]:
+    ready_p = tmp_dir / "host_bot_ready.json"
+    status_p = tmp_dir / "host_bot_status.json"
+    result_p = tmp_dir / "host_bot_result.json"
+    stop_p = tmp_dir / "host_bot_stop.flag"
+    cmd = [
+        str(bot_exe),
+        "--role",
+        "host",
+        "--scenario",
+        "friend_host",
+        "--game",
+        game,
+        "--port",
+        str(port),
+        "--player-id",
+        "1",
+        "--name",
+        "FakeFriendHost",
+        "--pawn-name",
+        "FakeFriendPawn",
+        "--pawn-voice",
+        "11",
+        "--sim-peers",
+        str(sim_peers),
+        "--duration-ms",
+        str(duration_ms),
+        "--ready-file",
+        str(ready_p),
+        "--status-file",
+        str(status_p),
+        "--result-file",
+        str(result_p),
+        "--stop-file",
+        str(stop_p),
+    ]
+    proc = subprocess.Popen(cmd)
+    return {
+        "player_id": 1,
+        "scenario": "friend_host",
         "proc": proc,
         "ready_file": ready_p,
         "status_file": status_p,
@@ -1469,9 +2310,9 @@ def cmd_live_coop_test(args: argparse.Namespace) -> int:
     st_path = status_file_path(game)
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"ddcoop_live_{game}_"))
     spawned_bots: list[dict[str, Any]] = []
-    dd1_config_path: Path | None = None
-    dd1_config_bak_path: Path | None = None
-    dd1_config_orig_bytes: bytes | None = None
+    cfg_path: Path | None = None
+    cfg_bak_path: Path | None = None
+    cfg_orig_bytes: bytes | None = None
     exit_code = 1
 
     class _EarlyExit(Exception):
@@ -1489,16 +2330,16 @@ def cmd_live_coop_test(args: argparse.Namespace) -> int:
         st_path.unlink(missing_ok=True)
         enabled_path.write_text("enabled\n", encoding="utf-8")
 
-        # Temporarily force windowed mode on DD1 with an on-disk backup first.
-        if game == "dd1":
-            dd1_config_path, dd1_config_bak_path, dd1_config_orig_bytes = _backup_dd1_config_windowed(summary)
+        # Temporarily force windowed mode on secondary 60 Hz monitor with an on-disk backup first.
+        cfg_path, cfg_bak_path, cfg_orig_bytes = _prepare_game_temp_config(game, cfg, summary)
 
-        # 3. Launch game via Steam and wait for visible window
+        # 3. Launch game via Steam, move to secondary 60 Hz monitor, mute per-PID audio
         win = _launch_via_steam_wait_window(cfg, timeout_sec=120.0)
         if win is None:
             errors.append(f"Timed out waiting for {cfg.name} window after 120s")
             return finish(1)
         summary["launch"] = {"pid": win.pid, "hwnd": win.hwnd, "title": win.title, "rect": win.rect}
+        _place_and_mute_launched_game(game, cfg, win, summary)
 
         # 4. Poll status until verified == true and hooksArmed == true
         ok_init, init_status = poll_status_until(
@@ -1508,6 +2349,7 @@ def cmd_live_coop_test(args: argparse.Namespace) -> int:
             interval_sec=1.0,
         )
         summary["initial_status"] = init_status
+        _refresh_place_and_mute(game, cfg, win, summary)
         if not ok_init:
             errors.append(f"Plugin did not report verified==true && hooksArmed==true within 120s: {init_status}")
             return finish(1)
@@ -1610,6 +2452,7 @@ def cmd_live_coop_test(args: argparse.Namespace) -> int:
         )
         summary["voice_before_grants"] = before_grants
         summary["voice_status"] = voice_status
+        summary["milestone_f"] = _extract_milestone_f_metrics(voice_status)
         if not ok_voice:
             errors.append(f"voice_test 8 did not increment voiceGrantsApplied past {before_grants}: {voice_status}")
             return finish(1)
@@ -1691,14 +2534,26 @@ def cmd_live_coop_test(args: argparse.Namespace) -> int:
         except Exception as exc:
             errors.append(f"Cleanup close failed: {exc}")
         finally:
-            _restore_dd1_config(
-                dd1_config_path, dd1_config_bak_path, dd1_config_orig_bytes, summary, errors
+            _restore_ini_config(
+                cfg_path, cfg_bak_path, cfg_orig_bytes, game, summary, errors
             )
         if not args.keep_open and not find_pids_by_exe(cfg.exe_name):
             enabled_path.unlink(missing_ok=True)
             cmd_path.unlink(missing_ok=True)
-            if "post_saves" not in summary:
-                summary["post_saves"] = run_check_saves(game)
+            pre_restore_saves = run_check_saves(game)
+            if not pre_restore_saves["ok"]:
+                restore_res = run_restore_saves(game)
+                summary["save_restore"] = restore_res
+                if not restore_res["ok"]:
+                    errors.append(f"Save restore failed: {restore_res}")
+                post_saves = run_check_saves(game)
+            else:
+                post_saves = pre_restore_saves
+            summary["post_saves"] = post_saves
+            if not post_saves["ok"] or "0 mismatches, ALL VERIFIED" not in post_saves["output"]:
+                errors.append(f"Post-exit save verification failed: {post_saves}")
+        elif not args.keep_open:
+            errors.append(f"Post-exit save verification skipped: {cfg.exe_name} is still running")
         shutil.rmtree(tmp_dir, ignore_errors=True)
     return write_result(exit_code)
 
@@ -2072,12 +2927,14 @@ def cmd_live_inworld_test(args: argparse.Namespace) -> int:
     test_ai_resume = bool(getattr(args, "test_ai_resume", False))
     test_rental_dismiss = bool(getattr(args, "test_rental_dismiss", False))
     test_vanilla_reload = bool(getattr(args, "test_vanilla_reload", False))
+    bot_scenario = str(getattr(args, "bot_scenario", "friend_guest") or "friend_guest")
 
     summary: dict[str, Any] = {
         "ok": False,
         "game": game,
         "port": port,
         "bots": bots_count,
+        "bot_scenario": bot_scenario,
         "test_save": bool(args.test_save),
         "test_ai_resume": test_ai_resume,
         "test_rental_dismiss": test_rental_dismiss,
@@ -2124,9 +2981,9 @@ def cmd_live_inworld_test(args: argparse.Namespace) -> int:
     st_path = status_file_path(game)
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"ddcoop_inworld_{game}_"))
     spawned_bots: list[dict[str, Any]] = []
-    dd1_config_path: Path | None = None
-    dd1_config_bak_path: Path | None = None
-    dd1_config_orig_bytes: bytes | None = None
+    cfg_path: Path | None = None
+    cfg_bak_path: Path | None = None
+    cfg_orig_bytes: bytes | None = None
     exit_code = 1
     inworld_loaded = False
     main_pawn_was_parked = False
@@ -2142,21 +2999,21 @@ def cmd_live_inworld_test(args: argparse.Namespace) -> int:
         raise _EarlyExit()
 
     try:
-        # 2. Enable harness & clear stale command/status files; handle DD1 temporary FullScreen=OFF
+        # 2. Enable harness & clear stale command/status files; handle DD1/DD2 temp windowed config
         enabled_path.parent.mkdir(parents=True, exist_ok=True)
         cmd_path.unlink(missing_ok=True)
         st_path.unlink(missing_ok=True)
         enabled_path.write_text("enabled\n", encoding="utf-8")
 
-        if game == "dd1":
-            dd1_config_path, dd1_config_bak_path, dd1_config_orig_bytes = _backup_dd1_config_windowed(summary)
+        cfg_path, cfg_bak_path, cfg_orig_bytes = _prepare_game_temp_config(game, cfg, summary)
 
-        # 3. Launch game via Steam, wait for window, poll status until verified == True && hooksArmed == True
+        # 3. Launch game via Steam, move to secondary 60 Hz monitor, mute per-PID audio
         win = _launch_via_steam_wait_window(cfg, timeout_sec=120.0)
         if win is None:
             errors.append(f"Timed out waiting for {cfg.name} window after 120s")
             return finish(1)
         summary["launch"] = {"pid": win.pid, "hwnd": win.hwnd, "title": win.title, "rect": win.rect}
+        _place_and_mute_launched_game(game, cfg, win, summary)
 
         ok_init, init_status = poll_status_until(
             game,
@@ -2165,6 +3022,7 @@ def cmd_live_inworld_test(args: argparse.Namespace) -> int:
             interval_sec=1.0,
         )
         summary["initial_status"] = init_status
+        _refresh_place_and_mute(game, cfg, win, summary)
         if not ok_init:
             errors.append(f"Plugin did not report verified==true && hooksArmed==true within 120s: {init_status}")
             return finish(1)
@@ -2276,7 +3134,9 @@ def cmd_live_inworld_test(args: argparse.Namespace) -> int:
         for idx in range(bots_count):
             pid_num = idx + 2
             expected_humans = idx + 2
-            bot_rec = _spawn_live_peer_bot(bot_exe, game, port, pid_num, tmp_dir, duration_ms=180000)
+            bot_rec = _spawn_live_peer_bot(
+                bot_exe, game, port, pid_num, tmp_dir, duration_ms=180000, scenario=bot_scenario
+            )
             spawned_bots.append(bot_rec)
 
             if not _wait_bot_ready(bot_rec, timeout_sec=10.0):
@@ -2446,6 +3306,7 @@ def cmd_live_inworld_test(args: argparse.Namespace) -> int:
         )
         summary["voice_before_grants"] = before_grants
         summary["voice_status"] = voice_status
+        summary["milestone_f"] = _extract_milestone_f_metrics(voice_status)
         if not ok_voice:
             errors.append(f"voice_test 8 did not increment voiceGrantsApplied past {before_grants}: {voice_status}")
             return finish(1)
@@ -2619,8 +3480,8 @@ def cmd_live_inworld_test(args: argparse.Namespace) -> int:
                     shutil.move(str(dd2_plugin_bak_guard), str(dd2_plugin_dll_guard))
                 except OSError as exc:
                     errors.append(f"Failed to restore dd2_coop.dll in cleanup: {exc}")
-            _restore_dd1_config(
-                dd1_config_path, dd1_config_bak_path, dd1_config_orig_bytes, summary, errors
+            _restore_ini_config(
+                cfg_path, cfg_bak_path, cfg_orig_bytes, game, summary, errors
             )
         # 13. AFTER game has exited (never while running!): restore saves if --test-save or mismatch, then verify
         if not args.keep_open and not find_pids_by_exe(cfg.exe_name):
@@ -2640,6 +3501,322 @@ def cmd_live_inworld_test(args: argparse.Namespace) -> int:
                 errors.append(f"Post-exit save verification failed: {post_saves}")
         shutil.rmtree(tmp_dir, ignore_errors=True)
     # 14. Write JSON summary AFTER all finally: cleanup completes
+    return write_result(exit_code)
+
+
+def cmd_live_guest_test(args: argparse.Namespace) -> int:
+    game = args.game
+    cfg = GAMES[game]
+    port = int(args.port)
+    sim_peers = int(getattr(args, "sim_peers", 0) or 0)
+    bot_exe = Path(args.bot_exe) if args.bot_exe else (REPO_ROOT / "build" / "x64" / "ddcoop_bot.exe")
+
+    summary: dict[str, Any] = {
+        "ok": False,
+        "game": game,
+        "port": port,
+        "sim_peers": sim_peers,
+        "bot_exe": str(bot_exe),
+        "muted": False,
+        "errors": [],
+    }
+    errors: list[str] = summary["errors"]
+
+    def write_result(exit_code: int) -> int:
+        summary["ok"] = (exit_code == 0) and (len(errors) == 0)
+        redacted = _redact_json_strings(summary)
+        final_rc = 0 if redacted["ok"] else (exit_code or 1)
+        if args.out_json:
+            out_p = Path(args.out_json)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(redacted, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        emit(redacted)
+        return final_rc
+
+    if sim_peers < 0 or sim_peers > 2:
+        errors.append(f"--sim-peers must be between 0 and 2, got {sim_peers}")
+        return write_result(2)
+    if not bot_exe.is_file():
+        errors.append(f"ddcoop_bot.exe not found at {bot_exe}")
+        return write_result(1)
+
+    # 1. Verify vanilla saves BEFORE launch (against active manifest from _discover_active_manifest)
+    pre_saves = run_check_saves(game)
+    summary["pre_saves"] = pre_saves
+    if not pre_saves["ok"]:
+        errors.append(f"Pre-launch save verification failed: {pre_saves['output']}")
+        return write_result(1)
+
+    enabled_path, cmd_path = harness_paths(game)
+    st_path = status_file_path(game)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"ddcoop_guest_{game}_"))
+    host_bot: dict[str, Any] | None = None
+    cfg_path: Path | None = None
+    cfg_bak_path: Path | None = None
+    cfg_orig_bytes: bytes | None = None
+    exit_code = 1
+    inworld_loaded = False
+
+    class _EarlyExit(Exception):
+        pass
+
+    def finish(rc: int) -> int:
+        nonlocal exit_code
+        exit_code = rc
+        raise _EarlyExit()
+
+    try:
+        # 2. Launch Fake Host bot (ddcoop_bot --role host --scenario friend_host)
+        host_bot = _spawn_friend_host_bot(
+            bot_exe,
+            game,
+            port,
+            tmp_dir,
+            duration_ms=240000,
+            sim_peers=sim_peers,
+        )
+        if not _wait_bot_ready(host_bot, timeout_sec=10.0):
+            errors.append("Fake host bot failed to bind and write ready file")
+            return finish(1)
+        try:
+            summary["host_bot_ready"] = json.loads(host_bot["ready_file"].read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+        # 3. Enable harness & prepare temp config for secondary 60 Hz monitor
+        enabled_path.parent.mkdir(parents=True, exist_ok=True)
+        cmd_path.unlink(missing_ok=True)
+        st_path.unlink(missing_ok=True)
+        enabled_path.write_text("enabled\n", encoding="utf-8")
+
+        cfg_path, cfg_bak_path, cfg_orig_bytes = _prepare_game_temp_config(game, cfg, summary)
+
+        # 4. Launch game via Steam, move to secondary 60 Hz monitor, mute per-PID audio
+        win = _launch_via_steam_wait_window(cfg, timeout_sec=120.0)
+        if win is None:
+            errors.append(f"Timed out waiting for {cfg.name} window after 120s")
+            return finish(1)
+        summary["launch"] = {"pid": win.pid, "hwnd": win.hwnd, "title": win.title, "rect": win.rect}
+        _place_and_mute_launched_game(game, cfg, win, summary)
+
+        ok_init, init_status = poll_status_until(
+            game,
+            120.0,
+            lambda d: d.get("verified") is True and d.get("hooksArmed") is True,
+            interval_sec=1.0,
+        )
+        summary["initial_status"] = init_status
+        _refresh_place_and_mute(game, cfg, win, summary)
+        if not ok_init:
+            errors.append(f"Plugin did not report verified==true && hooksArmed==true within 120s: {init_status}")
+            return finish(1)
+
+        # 5. Verify active backup manifest & gates
+        send_cmd_and_wait_consumed(
+            game,
+            f'verify_backup "{cfg.manifest}" "{cfg.save_dir}"',
+            timeout_sec=10.0,
+        )
+        ok_bkp, backup_verify_status = poll_status_until(
+            game,
+            20.0,
+            lambda d: d.get("backupVerifiedReal") is True,
+            interval_sec=0.5,
+        )
+        summary["backup_verify_status"] = backup_verify_status
+        if not ok_bkp:
+            errors.append(f"verify_backup did not confirm backupVerifiedReal==true within 20s: {backup_verify_status}")
+            return finish(1)
+
+        send_cmd_and_wait_consumed(game, "test_gates", timeout_sec=10.0)
+        ok_gates, gates_status = poll_status_until(
+            game,
+            15.0,
+            lambda d: d.get("hooksArmed") is True,
+            interval_sec=0.5,
+        )
+        summary["test_gates_status"] = gates_status
+        if not ok_gates:
+            errors.append(f"test_gates did not confirm hooksArmed==true: {gates_status}")
+            return finish(1)
+
+        if game == "dd2":
+            ok_title, title_status = poll_status_until(
+                game,
+                90.0,
+                lambda d: d.get("titleMenu") is True or d.get("inGame") is True,
+                interval_sec=0.5,
+            )
+            summary["title_menu_status"] = title_status
+            if not ok_title:
+                errors.append(f"dd2 did not reach titleMenu within 90s: {title_status}")
+                return finish(1)
+
+        # 6. Enter live world via title menu
+        ok_inworld, inworld_status = _enter_world_via_title_menu(game, win, summary, errors, tmp_dir)
+        summary["inworld_status"] = inworld_status
+        inworld_loaded = ok_inworld
+        summary["inworld_loaded"] = inworld_loaded
+        if not ok_inworld:
+            return finish(1)
+
+        # 7. Join Fake Host via join_udp <port> 2 and wait for state == Active && isHost == False
+        send_cmd_and_wait_consumed(game, f"join_udp {port} 2", timeout_sec=10.0)
+        ok_guest, guest_status = poll_status_until(
+            game,
+            25.0,
+            lambda d: (
+                d.get("state") == "Active"
+                and d.get("isHost") is False
+                and d.get("riftUploadsBlocked") is True
+                and d.get("saveMode") == "CoopIndividualSanitized"
+            ),
+            interval_sec=0.4,
+        )
+        summary["guest_active_status"] = guest_status
+        if not ok_guest:
+            errors.append(f"join_udp {port} 2 did not reach Active guest state: {guest_status}")
+            return finish(1)
+
+        # 8. Collect host world/dialogue/loot/reward/profile/puppet updates for ~9 seconds
+        collect_samples: list[dict[str, Any]] = []
+        collect_deadline = time.monotonic() + 9.0
+        latest_guest_status: dict[str, Any] | None = guest_status
+        while time.monotonic() < collect_deadline:
+            time.sleep(1.0)
+            try:
+                cur_st, _ = wait_for_status(game, 4.0, None)
+                latest_guest_status = cur_st
+                collect_samples.append(_extract_milestone_f_metrics(cur_st))
+            except Exception:
+                pass
+        summary["collected_status"] = latest_guest_status
+        summary["milestone_f"] = _extract_milestone_f_metrics(latest_guest_status)
+        summary["collect_samples"] = collect_samples
+
+        # 9. On DD2, test warp_to_host and record whether it succeeded or errored
+        if game == "dd2":
+            pre_warp_status = latest_guest_status
+            try:
+                pre_warp_status, _ = wait_for_status(game, 4.0, None)
+            except Exception:
+                pass
+            before_warps = int((pre_warp_status or {}).get("safeWarpCount", 0))
+            before_pos = (pre_warp_status or {}).get("localPos")
+            before_err_count = len((pre_warp_status or {}).get("errors") or [])
+            send_cmd_and_wait_consumed(game, "warp_to_host", timeout_sec=10.0)
+            ok_warp, warp_status = poll_status_until(
+                game,
+                3.0,
+                lambda d, prev_e=before_err_count, prev_p=before_pos: (
+                    len(d.get("errors") or []) > prev_e
+                    or (d.get("localPos") is not None and d.get("localPos") != prev_p)
+                ),
+                interval_sec=0.35,
+            )
+            after_warps = int((warp_status or {}).get("safeWarpCount", 0))
+            after_pos = (warp_status or {}).get("localPos")
+            warp_errors = list((warp_status or {}).get("errors") or [])
+            new_warp_errors = warp_errors[before_err_count:]
+            warp_succeeded = len(new_warp_errors) == 0
+            summary["warp_to_host"] = {
+                "attempted": True,
+                "ok": warp_succeeded,
+                "polled": ok_warp,
+                "before_pos": before_pos,
+                "after_pos": after_pos,
+                "before_safe_warp_count": before_warps,
+                "after_safe_warp_count": after_warps,
+                "errors": new_warp_errors,
+            }
+            if not warp_succeeded:
+                errors.append(
+                    f"DD2 warp_to_host reported error(s): {new_warp_errors}"
+                )
+
+        # 10. Send stop_coop and verify clean return to Solo (riftUploadsBlocked == false)
+        send_cmd_and_wait_consumed(game, "stop_coop", timeout_sec=10.0)
+        ok_stop, stop_status = poll_status_until(
+            game,
+            20.0,
+            lambda d: (
+                d.get("state") == "Solo"
+                and d.get("riftUploadsBlocked") is False
+                and (not inworld_loaded or d.get("mainPawnParkedLive") is False)
+            ),
+            interval_sec=0.4,
+        )
+        summary["stop_coop_status"] = stop_status
+        if not ok_stop:
+            errors.append(f"stop_coop did not restore state==Solo && riftUploadsBlocked==false: {stop_status}")
+        if stop_status is not None:
+            _assert_clean_stop_status(stop_status, errors)
+
+        # 11. Stop Fake Host bot cleanly and collect its result JSON
+        _stop_bot_and_wait(host_bot, errors, timeout_sec=10.0)
+        host_rc = host_bot["proc"].returncode
+        host_res: dict[str, Any] | None = None
+        if host_bot["result_file"].is_file():
+            try:
+                host_res = json.loads(host_bot["result_file"].read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                errors.append(f"Fake host bot invalid result JSON: {exc}")
+        else:
+            errors.append("Fake host bot missing result file")
+        summary["host_bot_result"] = {"returncode": host_rc, "result": host_res}
+        if host_rc != 0:
+            errors.append(f"Fake host bot exited with code {host_rc}")
+        if host_res is not None and host_res.get("errors"):
+            errors.append(f"Fake host bot reported errors: {host_res['errors']}")
+
+        # 12. Close game cleanly (unless --keep-open)
+        if args.keep_open:
+            summary["close"] = {"skipped": True, "reason": "--keep-open"}
+        else:
+            close_info = close_game_cleanly(game, grace_sec=25.0)
+            summary["close"] = close_info
+            if not close_info.get("closed"):
+                errors.append(f"Game did not close cleanly: {close_info}")
+            elif close_info.get("method") == "taskkill":
+                errors.append(f"Game required taskkill instead of clean in-process quit: {close_info}")
+
+        exit_code = 0 if len(errors) == 0 else 1
+    except _EarlyExit:
+        pass
+    except Exception as exc:
+        errors.append(f"Unhandled live-guest-test exception: {exc}")
+        exit_code = 1
+    finally:
+        if host_bot is not None:
+            _terminate_lingering_bots([host_bot])
+        try:
+            if summary.get("launch") and not args.keep_open and find_pids_by_exe(cfg.exe_name):
+                cleanup_close = close_game_cleanly(game, grace_sec=25.0)
+                summary.setdefault("close", cleanup_close)
+        except Exception as exc:
+            errors.append(f"Cleanup close failed: {exc}")
+        finally:
+            _restore_ini_config(
+                cfg_path, cfg_bak_path, cfg_orig_bytes, game, summary, errors
+            )
+        if not args.keep_open and not find_pids_by_exe(cfg.exe_name):
+            enabled_path.unlink(missing_ok=True)
+            cmd_path.unlink(missing_ok=True)
+            pre_restore_saves = run_check_saves(game)
+            if not pre_restore_saves["ok"]:
+                restore_res = run_restore_saves(game)
+                summary["save_restore"] = restore_res
+                if not restore_res["ok"]:
+                    errors.append(f"Save restore failed: {restore_res}")
+                post_saves = run_check_saves(game)
+            else:
+                post_saves = pre_restore_saves
+            summary["post_saves"] = post_saves
+            if not post_saves["ok"] or "0 mismatches, ALL VERIFIED" not in post_saves["output"]:
+                errors.append(f"Post-exit save verification failed: {post_saves}")
+        elif not args.keep_open:
+            errors.append(f"Post-exit save verification skipped: {cfg.exe_name} is still running")
+        shutil.rmtree(tmp_dir, ignore_errors=True)
     return write_result(exit_code)
 
 
@@ -2736,6 +3913,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inworld.add_argument("--game", choices=("dd1", "dd2"), required=True)
     p_inworld.add_argument("--bots", type=int, default=3)
     p_inworld.add_argument("--port", type=int, default=47722)
+    p_inworld.add_argument("--bot-scenario", choices=("friend_guest", "live_peer"), default="friend_guest")
     p_inworld.add_argument("--bot-exe", default=None)
     p_inworld.add_argument("--out-json", default=None)
     p_inworld.add_argument("--test-save", action="store_true")
@@ -2745,6 +3923,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_inworld.add_argument("--allow-unmodded-boot", action="store_true")
     p_inworld.add_argument("--keep-open", action="store_true")
     p_inworld.set_defaults(func=cmd_live_inworld_test)
+
+    p_guest = sub.add_parser(
+        "live-guest-test",
+        help="Run automated live-guest co-op test against ddcoop_bot fake host (friend_host).",
+    )
+    p_guest.add_argument("--game", choices=("dd1", "dd2"), required=True)
+    p_guest.add_argument("--port", type=int, default=47733)
+    p_guest.add_argument("--sim-peers", type=int, default=0)
+    p_guest.add_argument("--bot-exe", default=None)
+    p_guest.add_argument("--out-json", default=None)
+    p_guest.add_argument("--keep-open", action="store_true")
+    p_guest.set_defaults(func=cmd_live_guest_test)
 
     p_saves = sub.add_parser("check-saves", help="Verify saves against vanilla manifest.")
     p_saves.add_argument("--game", choices=("dd1", "dd2"), required=True)

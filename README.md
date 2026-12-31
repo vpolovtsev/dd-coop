@@ -42,13 +42,22 @@ True 2–4 player Steam P2P co-op for **Dragon's Dogma: Dark Arisen** (`DDDA.exe
 - **Individual Progression, Combat, Climbing, Quest Sync & Instanced Loot**:
   - The shared runner and offline tests cover per-player reward accounting, deterministic loot rolls, hit deduplication, climbing, quest progression and motion sync. DD1 kill detection requires an observed HP drop from positive to zero or below. In DD1 4P, the fourth actor (`X_ExtraPuppet`) has pose, climb and voice tracking outside saves.
 
-### Milestone E Stage 2B
+### What's New in `v0.3.0-alpha` (`modVersion = 2`)
 
-- **Kill credit in DD1 and DD2** is determined on each machine. A locally observed lethal HP transition sets `localEngineCredited` unless the mod wrote the lethal HP. On that machine, the mod skips Arisen XP, DCP, gold and active Main Pawn XP/DCP. It still awards a parked Main Pawn XP/DCP. Other machines request XP/DCP for both local characters, including the host when a guest dealt the lethal hit.
-- **Parked Main Pawn credit (H3)** still needs a live before-and-after XP capture during wild combat in each game. If DD1 or DD2 already credits a parked host Main Pawn, the extra grant could double-pay that pawn.
-- **DD2 progression** uses the verified static `app.ExpDispenser::addExpAndJobPoint` overload. During a save, the mod can queue up to 64 character credits and show the XP notice immediately. The reward log distinguishes queued credits from successful native calls. DD2 gold is a UI notice only (`addGetGoldNotice`) pending a safe currency API. The mod leaves the gold balance and protected storage untouched.
-- **DD2 loot** scans live `app.ItemIDEnum` literals `It000001` through `It000064` after world load. Candidates need valid `app.ItemCommonParam` data and must pass both drop-warning and equipment restriction checks. Each grant rechecks item data and `isGetEnable` for the local Arisen. If verification fails, no item is granted.
-- **DD2 motion sync** produced successful `app.Character::setMotion` calls (`liveMotionWrites > 0`) in the [live run](docs/re/dd2/milestone_e_live_verify.json). The same run measured zero movement after unparking. Restoration calls the game's `comebackMainPawn()`, refreshes navigation and movement targets, and can request the verified `Come` order for a distant idle pawn. The game controls any repositioning. A follow-up log samples navigation and distance about four seconds later. Actual follow movement, native XP/DCP changes and filtered loot grants still need live verification. Multi-account Steam P2P playtesting also remains pending.
+> **Important:** All players in a session must update to `v0.3.0-alpha` (`modVersion = 2`; older `v0.2.x` builds are rejected cleanly at handshake).
+
+- **Dragon's Dogma 2 (Primary Co-op Target)**:
+  - **Real Identity & 60 FPS Nameplates**: Shows each friend's real Arisen/Pawn name, level, vocation, transient `"DD2M"` appearance/weapons (`PartSwapper::restore` with fingerprint checks, restored on despawn/off-leash/stop), HP bar, and `[DOWN]` indicator.
+  - **Smooth Animations & Stable Seating**: Full-body and upper-body animation sync via `Motion::getLayer` + `TreeLayer::changeMotion` (with `MotionFsm2` suppression/restore and `LocomotionController` fallback), stable rental pinning, and a 45 m leash.
+  - **Host-Authoritative Combat & Progression**: `Ch200000::get_Chara()` enemy unwrapping, live host delta-damage (`applyHostEnemyHitDelta`), reliable enemy death propagation (`applyEnemyKilled`), guest enemy interpolation & AI suppression/restore, and real item/chest/gold (`IsCash`)/XP/DCP duplication via `ItemManager::getItem` and static `app.ExpDispenser::addExpAndJobPoint` hooks (10/10 save/Rift hooks + 8/8 gameplay hooks installed live, with a 15 s shared-chest double-open guard and nesting/echo guards).
+  - **Host Dialogue Control & Guest Listen-In**: Guests cannot hijack quest NPCs (shops/inns remain accessible) while receiving host dialogue subtitles and native Wwise voice playback (with spatial fallback).
+  - **World Look & Teleport to Host**: Visual-only `setTimeLook` / `changeWeatherLook` sync (released cleanly on stop) and a `Teleport to Host` command (`warp_to_host`).
+- **Dragon's Dogma: Dark Arisen (Experimental Sync / Stability Overhaul)**:
+  - **Stutter & Crash Fixes**: Eliminated per-tick `VirtualQuery` storm, unconditional 40 ms overlay repaints, `MOVEFILE_WRITE_THROUGH` flushes, and per-packet Steam lobby scans. Live dual-role tests run at `~89–118 µs` avg tick (`0` ticks over 5 ms).
+  - **Rendering, Pairing & Crash Forensics**: Post-`uCmc::slot8` pose override keeps native rendering alive, `uEnemy` primary vtable RVA + nearest-distance pairing replaces raw slot indexing, stage/area guards prevent cross-area teleports, HUD displays remote HP/`[DOWN]` + Riftstone 2-pawn reminder (hire 2 support pawns so both remote players appear in 3P/4P!), and `dd1_coop_crash.dmp` auto-captures any fatal exception.
+  - **Opt-In DD1 Flags (`dd1_coop_config.json`)**: `nativeMotionWrites`, `nativeAppearanceWrites`, `enemySyncEnabled`, and `combatSyncEnabled` default to `false` for maximum stability and can be enabled individually for testing.
+- **Known Live-Playtest Items Remaining for Multi-Account Steam Testing**:
+  - Verify wild-combat reward balance (host XP/DCP hook duplication, guest killing-blow XP, parked Main Pawn credit H3, cash item value vs count, and native Wwise pawn voice playback) across two real Steam accounts.
 
 ## Quick Install & Uninstall
 

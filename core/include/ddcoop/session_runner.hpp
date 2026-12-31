@@ -60,17 +60,28 @@ struct SessionRunnerStatus {
     uint64_t packetsRetransmitted{0};
     uint64_t snapshotsSent{0};
     uint64_t snapshotsReceived{0};
+    uint64_t actorSnapshotsSent{0};
+    uint64_t actorSnapshotsReceived{0};
+    uint64_t snapshotsWithoutPuppet{0};
+    uint64_t snapshotsInvalidSample{0};
     uint64_t voiceGrantsApplied{0};
     uint64_t rewardsApplied{0};
     uint64_t profilesApplied{0};
+    uint64_t profilesReceived{0};
+    uint64_t profilesRejected{0};
     uint64_t enemySnapshotsSent{0};
     uint64_t enemySnapshotsReceived{0};
     uint64_t hitsApplied{0};
     uint64_t climbStatesApplied{0};
     uint64_t lootDropsApplied{0};
     uint64_t questsSynced{0};
+    uint64_t worldStatesApplied{0};
+    uint64_t dialogueEventsApplied{0};
+    uint64_t itemPickupsApplied{0};
+    uint64_t rewardDupsApplied{0};
     uint64_t rejectedSpoofs{0};
     uint64_t retiredLatePackets{0};
+    uint64_t enemyDeathsApplied{0};
     std::vector<std::string> errors;
 };
 
@@ -97,8 +108,15 @@ public:
     bool emitEnemyKilled(const EnemyKilledMsg& msg);
     bool emitInstancedLoot(const InstancedLootDropMsg& msg);
     bool emitQuestSync(const QuestSyncEventMsg& msg);
+    bool emitWorldStateSync(const WorldStateSyncMsg& msg);
+    bool emitDialogueEvent(const DialogueEventMsg& msg);
+    bool submitItemPickupDup(int32_t itemId, int32_t count, uint8_t sourceType);
+    bool submitRewardDup(uint8_t kind, uint32_t amount, uint32_t secondaryAmount = 0);
     bool upsertHostEnemy(const EnemySnapshotMsg& snap);
     std::optional<float> hostEnemyHp(NetId id) const noexcept;
+    SimTick currentSimTick() const noexcept { return simTick_; }
+    SimTick clockTickOffset() const noexcept { return tickOffset_; }
+    uint32_t smoothedRttMs() const noexcept { return static_cast<uint32_t>(rttEmaMs_ + 0.5); }
     bool notifyLocalSaveBegin(const PartySaveView& view, std::string& error);
     bool notifyLocalSaveEnd(bool writeSucceeded);
     SaveSanitizerPhase saveSanitizerPhase() const;
@@ -136,6 +154,8 @@ private:
     bool applyKill(const EnemyKilledMsg& msg);
     bool applyLoot(const InstancedLootDropMsg& msg);
     bool applyQuest(const QuestSyncEventMsg& msg);
+    bool applyItemPickupDup(const ItemPickupDupMsg& msg, PeerId fromPeer, uint32_t nonce);
+    bool applyRewardDup(const RewardDupMsg& msg, PeerId fromPeer, uint32_t nonce);
 
     ITransport& transport_;
     IGameAdapter& adapter_;
@@ -148,7 +168,7 @@ private:
     std::unordered_set<EventId> emittedKillEvents_;
     std::deque<EnemyKilledMsg> pendingRetryKills_;
     // A retry can outlive the enemy slot or a party reseat.
-    struct KillContext { bool parked, nativeCredited; };
+    struct KillContext { bool parked, nativeCredited, deathApplied; };
     std::unordered_map<EventId, KillContext> retryKillContext_;
     EnemyAuthorityRegistry enemies_;
     VoiceArbiter voice_;
@@ -160,6 +180,25 @@ private:
     std::unordered_map<PlayerId, PawnVoiceProfileMsg> pawnVoices_;
     std::unordered_map<NetId, Puppet, NetIdHash> puppets_;
     std::unordered_map<uint32_t, uint32_t> questStages_;
+    std::optional<WorldStateSyncMsg> lastWorldState_;
+    EventId nextLocalDupEventId_{1};
+    struct DupNonceKey {
+        PlayerId originPlayerId{kInvalidPlayerId};
+        uint32_t connectionNonce{0};
+        EventId eventId{0};
+        bool operator==(const DupNonceKey&) const noexcept = default;
+    };
+    struct DupNonceKeyHash {
+        size_t operator()(const DupNonceKey& k) const noexcept {
+            const uint64_t owner = (static_cast<uint64_t>(k.originPlayerId) << 32) | k.connectionNonce;
+            const uint64_t h = std::hash<uint64_t>{}(owner);
+            return static_cast<size_t>(h ^ (std::hash<EventId>{}(k.eventId) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2)));
+        }
+    };
+    std::unordered_set<DupNonceKey, DupNonceKeyHash> seenHostPickupIntents_;
+    std::deque<DupNonceKey> seenHostPickupOrder_;
+    std::unordered_set<DupNonceKey, DupNonceKeyHash> seenHostRewardIntents_;
+    std::deque<DupNonceKey> seenHostRewardOrder_;
     std::optional<MainPawnMode> pawnMode_;
     uint32_t connectionNonce_;
     uint64_t tokenCounter_{0};
@@ -169,10 +208,13 @@ private:
     uint64_t startMs_{0};
     uint64_t nowMs_{0};
     uint64_t lastPingMs_{0};
+    uint64_t lastPongClientTimeMs_{0};
     uint64_t lastSnapshotFrame_{0};
     uint64_t lastEnemyFrame_{0};
     SimTick tickOffset_{0};
     SimTick simTick_{0};
+    double rttEmaMs_{0.0};
+    bool hasRttSample_{false};
 };
 
 } // namespace ddcoop

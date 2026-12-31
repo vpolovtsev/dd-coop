@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ddcoop/game_adapter.hpp"
+#include "ddcoop/replication.hpp"
 #include "ddcoop/platform/spatial_voice.hpp"
 #include "dd2_save_gate.hpp"
 #include "tdb_probe.hpp"
@@ -35,16 +36,19 @@ public:
     uint64_t liveTransformWrites() const noexcept { return liveTransformWrites_; }
     uint64_t liveMotionWrites() const noexcept { return liveMotionWrites_; }
     void resetCombat();
+    void setHost(bool host) noexcept { isHost_ = host; }
+    void updateGuestEnemies(double renderTick);
     void clearEnemyCredit(uint16_t index);
-    void observeEnemyKill(uint16_t index);
+    void observeEnemyKill(uint16_t index, bool nativeAward = false);
     bool nativeKillCredited(NetId id) const override;
     std::optional<float> guestHitBaseline(uint16_t index, sdk::Object enemy, uint32_t charaId, float prevHp) const;
     void queueEnemyDeath(const EnemyKilledMsg& kill);
     void observeQuest(const sdk::ActiveQuestState& quest, bool host);
     void setAudioVoiceEnabled(bool enabled) noexcept { spatialVoice_.setEnabled(enabled); }
+    void setLocalSpeaker(PlayerId id) noexcept { localSpeaker_ = id; }
     bool audioVoiceEnabled() const noexcept { return spatialVoice_.isEnabled(); }
     const char* audioBackend() const noexcept { return spatialVoice_.backendName(); }
-    uint64_t audibleVoiceCount() const noexcept { return spatialVoice_.playedCount(); }
+    uint64_t audibleVoiceCount() const noexcept { return spatialVoice_.playedCount() + nativeVoiceCount_; }
     std::vector<VoiceSubtitleEntry> activeSubtitles(uint64_t nowMs) { return subtitleFeed_.active(nowMs); }
     void shutdownAudio() noexcept;
 
@@ -56,12 +60,27 @@ public:
     bool applyRemoteProfile(ActorHandle handle, const CharacterProfileMsg& profile) override;
     bool sampleHostEnemies(std::vector<EnemySnapshotMsg>& out) override;
     bool applyEnemySnapshot(const EnemySnapshotMsg& snap) override;
+    bool applyEnemyKilled(NetId enemyNetId) override;
+    bool applyHostEnemyHitDelta(NetId enemyNetId, float damage, float& outNewHp) override;
     bool applyDamageApplied(const DamageAppliedMsg& dmg) override;
     bool applyClimbState(ActorHandle climberHandle, const ClimbStateMsg& climb) override;
     bool parkMainPawn(bool) override;
     bool playVoice(ActorHandle, const VoiceGrantMsg&) override;
     bool applyLocalRewards(const LocalRewardGrant&) override;
     bool spawnInstancedLoot(const InstancedLootRoll&) override;
+    bool applyWorldState(const WorldStateSyncMsg&) override;
+    bool applyDialogueEvent(const DialogueEventMsg&) override;
+    bool applyDuplicatedItemPickup(const ItemPickupDupMsg&) override;
+    bool applyDuplicatedReward(const RewardDupMsg&) override;
+    std::optional<NetId> boundEnemy(sdk::Object enemy, uint32_t charaId) const;
+    struct DialogueLine { DialogueEventMsg line; uint64_t expires{}; };
+    const auto& dialogueLines() const { return dialogueLines_; }
+    const auto& remoteActors() const { return puppets_; }
+    const auto& hostWorldTime() const { return hostWorldTime_; }
+    uint32_t hostWeather() const { return hostWeather_; }
+    bool hasHostPose() const { return hasHostPose_; }
+    Vec3 lastHostPos() const { return lastHostPos_; }
+    Quat lastHostRot() const { return lastHostRot_; }
     bool applyQuestAdvance(const QuestSyncEventMsg&) override;
     std::optional<uint32_t> localQuestStage(uint32_t questId) const override;
     bool setSaveMode(SaveMode) override;
@@ -79,21 +98,52 @@ private:
         CharacterProfileMsg profile;
         std::optional<ClimbStateMsg> climb;
         ActorStateSample lastState{};
-        uint32_t lastAppliedMotion{};
+        uint32_t pinnedCharaId{};
+        uint64_t nextResetMs{};
+        float distanceM{};
+        bool offLeash{};
+        sdk::MotionBanks banks;
     };
     std::array<Puppet, 3> puppets_{};
+    bool swapsDisabled_{}, timeApplied_{}, weatherApplied_{}, hasHostPose_{};
+    Vec3 lastHostPos_{};
+    Quat lastHostRot_{};
+    std::array<int32_t, 3> hostWorldTime_{};
+    uint32_t hostWeather_{};
+    std::deque<DialogueLine> dialogueLines_;
+    std::deque<ItemPickupDupMsg> pendingItemGrants_;
+    std::deque<RewardDupMsg> pendingRewardGrants_;
+    void flushDuplicatedGrants();
     VoiceSubtitleFeed subtitleFeed_;
+    PlayerId localSpeaker_{kInvalidPlayerId};
+    uint64_t nativeVoiceCount_{};
     platform::SpatialVoicePlayer spatialVoice_;
     struct EnemyBinding {
         uintptr_t identity{};
         uint32_t characterId{};
+        sdk::MotionBanks banks;
+        uintptr_t ai{}, navigation{};
+        uint64_t lastSnapshotMs{};
+        bool motionApplied{};
     };
+    bool isHost_{};
+    EnemyInterpolationRegistry enemyInterp_;
+    std::vector<EnemyBinding> pendingEnemyRestore_;
+    static sdk::Object liveCharacter(uintptr_t identity, uint32_t characterId);
+    struct GuestDeath {
+        uint64_t expiresMs{};
+        uintptr_t pendingIdentity{};
+        uint32_t characterId{};
+    };
+    std::unordered_map<NetId, GuestDeath, NetIdHash> guestDeaths_;
+    void finishGuestDeath(NetId id, GuestDeath& death);
+    bool restoreEnemy(EnemyBinding& binding);
+    void unbindEnemy(NetId id);
     std::unordered_map<NetId, EnemyBinding, NetIdHash> liveEnemies_;
     std::unordered_map<NetId, EnemySnapshotMsg, NetIdHash> mirroredEnemies_;
     std::unordered_map<uint16_t, float> lastHostSyncedEnemyHp_;
     std::unordered_set<uint16_t> syncedLethal_, nativeKillObserved_;
     std::deque<EnemyKilledMsg> pendingDeaths_;
-    SimTick enemyTick_{};
     void applyHostHp(NetId id, sdk::Object enemy, float hp);
     sdk::Object resolveEnemy(NetId id, std::optional<uint32_t> bindArchetype = std::nullopt);
     void cacheEnemy(const EnemySnapshotMsg& snap);
@@ -106,10 +156,9 @@ private:
     std::deque<PendingNativeReward> pendingNativeRewards_;
     void flushPendingRewards();
     struct RewardTotals {
-        uint64_t arisenXp{}, arisenDcp{}, mainPawnXp{}, mainPawnDcp{}, goldNotified{};
+        uint64_t arisenXp{}, arisenDcp{}, mainPawnXp{}, mainPawnDcp{};
         uint64_t parkedPawnXp{}, parkedPawnDcp{};
     } appliedRewards_;
-    std::deque<InstancedLootRoll> appliedLoot_;
     std::unordered_map<uint32_t, uint32_t> questStages_;
     bool parkedMainPawn_{};
     bool parkingLogged_{};
@@ -122,9 +171,13 @@ private:
         uintptr_t character{};
         std::optional<uint32_t> id;
         uintptr_t ai{}, navigation{}, render{}, collision{}, hit{}, requestSet{};
-        bool wasParked{};
+        uintptr_t motionFsm{}, actionFsm{};
+        std::optional<sdk::VisualState> original;
+        uint32_t visualRevision{};
+        uint64_t nextSwapMs{};
+        bool wasParked{}, locomotionFallback{};
         bool hasDisabledSwitches() const noexcept {
-            return ai || navigation || render || collision || hit || requestSet;
+            return motionFsm || actionFsm || ai || navigation || render || collision || hit || requestSet;
         }
     };
     Suppression main_{};

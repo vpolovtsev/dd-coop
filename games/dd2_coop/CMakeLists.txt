@@ -5,6 +5,7 @@ endif()
 add_library(dd2_coop SHARED
     src/plugin_main.cpp
     src/dd2_adapter.cpp
+    src/dd2_gameplay_hooks.cpp
     src/dd2_sdk_helpers.cpp
     src/dd2_save_gate.cpp
     src/dd2_runtime.cpp

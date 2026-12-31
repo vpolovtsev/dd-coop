@@ -4,16 +4,35 @@
 
 namespace ddcoop::platform::steam_detail {
 
+void Runtime::refreshMembersCache() const {
+    cachedMembers_.clear();
+    membersCacheDirty_ = false;
+    membersRefreshedAt_ = now();
+    if (!lobby) return;
+    const int count = api.count(api.matchmaking, lobby);
+    for (int i = 0; i < count; ++i) {
+        if (const auto id = api.member(api.matchmaking, lobby, i)) {
+            cachedMembers_.insert(id);
+        }
+    }
+}
+
 bool Runtime::allowed(PeerId peer) const {
     if (!lobby || !peer || local == peer) return false;
-    const int count = api.count(api.matchmaking, lobby);
-    bool here = false, there = false;
-    for (int i = 0; i < count; ++i) {
-        const auto id = api.member(api.matchmaking, lobby, i);
-        here |= id == local;
-        there |= id == peer;
+    const auto ts = now();
+    const bool queueDirty = queue.consumeMembersDirty();
+    const bool expired = queueDirty || membersCacheDirty_ || cachedMembers_.empty() ||
+                         (ts - membersRefreshedAt_) >= std::chrono::milliseconds(500);
+    if (expired) {
+        refreshMembersCache();
     }
-    return here && there;
+    if (cachedMembers_.contains(local) && cachedMembers_.contains(peer)) return true;
+    // Allow fast refresh if a peer just appeared or mock mutated membership without LobbyChatUpdate.
+    if (!expired && (ts - membersRefreshedAt_) >= std::chrono::milliseconds(100)) {
+        refreshMembersCache();
+        return cachedMembers_.contains(local) && cachedMembers_.contains(peer);
+    }
+    return false;
 }
 
 void Runtime::accept(PeerId peer) {
