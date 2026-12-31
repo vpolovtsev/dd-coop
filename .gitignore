@@ -1,0 +1,17 @@
+build/
+backups/
+dist/
+docs/re/dd1/diag_title/
+docs/re/dd2/diag_title/
+__pycache__/
+*.log
+*.pdb
+*.ilk
+*.obj
+*.exp
+*.lib
+*.dll
+*.exe
+!third_party/**
+.vs/
+CMakeUserPresets.json

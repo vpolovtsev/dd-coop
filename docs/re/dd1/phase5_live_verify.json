@@ -1,0 +1,523 @@
+{
+  "ok": false,
+  "game": "dd1",
+  "port": 47722,
+  "bots": 3,
+  "test_save": true,
+  "test_ai_resume": false,
+  "test_rental_dismiss": false,
+  "test_vanilla_reload": false,
+  "bot_exe": "F:\\Vibe Coding Projects\\antigravity\\dd-coop\\build\\x64\\ddcoop_bot.exe",
+  "errors": [
+    "dd1 did not enter live world (worldActive && nonzero localPos) within 45s (dinputKeyboardSeen=False, sKeyboardSeen=True, sAppActive=True): {'game': 'dd1', 'verified': True, 'testHarnessMode': True, 'hooksArmed': True, 'transportMode': 'none', 'steamState': 'idle', 'steamLobbyId': 0, 'steamMembersCount': 0, 'launchConnectLobbyId': 0, 'pendingInviteLobbyId': 0, 'hostSpeaksIn3P': False, 'audioVoiceEnabled': False, 'audioBackend': 'subtitle_only', 'audibleVoiceCount': 0, 'extraPuppetActive': False, 'extraPuppetPos': [0, 0, 0], 'extraPuppetName': '', 'subtitles': [], 'dinputKeyboardSeen': False, 'sKeyboardSeen': True, 'sAppActive': True, 'steamHookArmed': True, 'steamCallbackTicks': 5771, 'gameThreadId': 14516, 'worldActive': False, 'localPos': [0, 0, 0], 'localHp': 0, 'mainPawnPresent': False, 'mainPawnParkedLive': False, 'supportPawnsCount': 0, 'liveTransformWrites': 0, 'canonicalRentalsCount': 0, 'canonicalRentalIds': [], 'crunchWorkerBusy': False, 'backupVerifiedReal': True, 'backupError': '', 'gatesOk': True, 'state': 'Solo', 'epoch': 0, 'sessionId': 0, 'localPlayerId': 0, 'isHost': False, 'activeHumanCount': 0, 'slotRoles': ['Empty', 'Empty', 'Empty', 'Empty'], 'localMainPawnMode': 'LiveAI', 'usesExtraPuppetX': False, 'saveSanitizerPhase': 'Idle', 'saveMode': 'VanillaSinglePlayer', 'riftUploadsBlocked': False, 'saveWriteInProgress': False, 'saveObserveCount': 0, 'riftObserveCount': 0, 'blockedRiftUploads': 0, 'aiSuppressedTicks': 0, 'connectedPeers': 0, 'spawnedPuppets': 0, 'packetsSent': 0, 'packetsReceived': 0, 'packetsRetransmitted': 0, 'snapshotsSent': 0, 'snapshotsReceived': 0, 'voiceGrantsApplied': 0, 'rewardsApplied': 0, 'profilesApplied': 0, 'enemySnapshotsSent': 0, 'enemySnapshotsReceived': 0, 'hitsApplied': 0, 'climbStatesApplied': 0, 'lootDropsApplied': 0, 'questsSynced': 0, 'rejectedSpoofs': 0, 'retiredLatePackets': 0, 'errors': []}"
+  ],
+  "join_progression": [],
+  "bot_results": [],
+  "pre_saves": {
+    "game": "dd1",
+    "ok": true,
+    "output": "Verified 9 file(s): 0 mismatches, ALL VERIFIED"
+  },
+  "dd1_config_temp_windowed": true,
+  "launch": {
+    "pid": 41584,
+    "hwnd": 24776476,
+    "title": "Dragon’s Dogma: Dark Arisen",
+    "rect": [
+      0,
+      0,
+      3846,
+      2180
+    ]
+  },
+  "initial_status": {
+    "game": "dd1",
+    "verified": true,
+    "testHarnessMode": true,
+    "hooksArmed": true,
+    "transportMode": "none",
+    "steamState": "idle",
+    "steamLobbyId": 0,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": 0,
+    "pendingInviteLobbyId": 0,
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "subtitles": [],
+    "dinputKeyboardSeen": false,
+    "sKeyboardSeen": true,
+    "sAppActive": true,
+    "steamHookArmed": true,
+    "steamCallbackTicks": 58,
+    "gameThreadId": 14516,
+    "worldActive": false,
+    "localPos": [
+      0,
+      0,
+      0
+    ],
+    "localHp": 0,
+    "mainPawnPresent": false,
+    "mainPawnParkedLive": false,
+    "supportPawnsCount": 0,
+    "liveTransformWrites": 0,
+    "canonicalRentalsCount": 0,
+    "canonicalRentalIds": [],
+    "crunchWorkerBusy": false,
+    "backupVerifiedReal": false,
+    "backupError": "",
+    "gatesOk": true,
+    "state": "Solo",
+    "epoch": 0,
+    "sessionId": 0,
+    "localPlayerId": 0,
+    "isHost": false,
+    "activeHumanCount": 0,
+    "slotRoles": [
+      "Empty",
+      "Empty",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "VanillaSinglePlayer",
+    "riftUploadsBlocked": false,
+    "saveWriteInProgress": false,
+    "saveObserveCount": 0,
+    "riftObserveCount": 0,
+    "blockedRiftUploads": 0,
+    "aiSuppressedTicks": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "rewardsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "errors": []
+  },
+  "backup_verify_status": {
+    "game": "dd1",
+    "verified": true,
+    "testHarnessMode": true,
+    "hooksArmed": true,
+    "transportMode": "none",
+    "steamState": "idle",
+    "steamLobbyId": 0,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": 0,
+    "pendingInviteLobbyId": 0,
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "subtitles": [],
+    "dinputKeyboardSeen": false,
+    "sKeyboardSeen": true,
+    "sAppActive": true,
+    "steamHookArmed": true,
+    "steamCallbackTicks": 83,
+    "gameThreadId": 14516,
+    "worldActive": false,
+    "localPos": [
+      0,
+      0,
+      0
+    ],
+    "localHp": 0,
+    "mainPawnPresent": false,
+    "mainPawnParkedLive": false,
+    "supportPawnsCount": 0,
+    "liveTransformWrites": 0,
+    "canonicalRentalsCount": 0,
+    "canonicalRentalIds": [],
+    "crunchWorkerBusy": false,
+    "backupVerifiedReal": true,
+    "backupError": "",
+    "gatesOk": true,
+    "state": "Solo",
+    "epoch": 0,
+    "sessionId": 0,
+    "localPlayerId": 0,
+    "isHost": false,
+    "activeHumanCount": 0,
+    "slotRoles": [
+      "Empty",
+      "Empty",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "VanillaSinglePlayer",
+    "riftUploadsBlocked": false,
+    "saveWriteInProgress": false,
+    "saveObserveCount": 0,
+    "riftObserveCount": 0,
+    "blockedRiftUploads": 0,
+    "aiSuppressedTicks": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "rewardsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "errors": []
+  },
+  "test_gates_status": {
+    "game": "dd1",
+    "verified": true,
+    "testHarnessMode": true,
+    "hooksArmed": true,
+    "transportMode": "none",
+    "steamState": "idle",
+    "steamLobbyId": 0,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": 0,
+    "pendingInviteLobbyId": 0,
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "subtitles": [],
+    "dinputKeyboardSeen": false,
+    "sKeyboardSeen": true,
+    "sAppActive": true,
+    "steamHookArmed": true,
+    "steamCallbackTicks": 135,
+    "gameThreadId": 14516,
+    "worldActive": false,
+    "localPos": [
+      0,
+      0,
+      0
+    ],
+    "localHp": 0,
+    "mainPawnPresent": false,
+    "mainPawnParkedLive": false,
+    "supportPawnsCount": 0,
+    "liveTransformWrites": 0,
+    "canonicalRentalsCount": 0,
+    "canonicalRentalIds": [],
+    "crunchWorkerBusy": false,
+    "backupVerifiedReal": true,
+    "backupError": "",
+    "gatesOk": true,
+    "state": "Solo",
+    "epoch": 0,
+    "sessionId": 0,
+    "localPlayerId": 0,
+    "isHost": false,
+    "activeHumanCount": 0,
+    "slotRoles": [
+      "Empty",
+      "Empty",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "VanillaSinglePlayer",
+    "riftUploadsBlocked": false,
+    "saveWriteInProgress": false,
+    "saveObserveCount": 0,
+    "riftObserveCount": 0,
+    "blockedRiftUploads": 0,
+    "aiSuppressedTicks": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "rewardsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "errors": []
+  },
+  "title_entry_steps": [
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    },
+    {
+      "step": "inject_key_return"
+    }
+  ],
+  "dd1_dinput_keyboard_seen": false,
+  "dd1_skeyboard_seen": true,
+  "dd1_sapp_active": true,
+  "title_diag_screenshots": [
+    "F:\\Vibe Coding Projects\\antigravity\\dd-coop\\docs\\re\\dd1\\diag_title\\dd1_title_timeout.png"
+  ],
+  "inworld_status": {
+    "game": "dd1",
+    "verified": true,
+    "testHarnessMode": true,
+    "hooksArmed": true,
+    "transportMode": "none",
+    "steamState": "idle",
+    "steamLobbyId": 0,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": 0,
+    "pendingInviteLobbyId": 0,
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "subtitles": [],
+    "dinputKeyboardSeen": false,
+    "sKeyboardSeen": true,
+    "sAppActive": true,
+    "steamHookArmed": true,
+    "steamCallbackTicks": 5771,
+    "gameThreadId": 14516,
+    "worldActive": false,
+    "localPos": [
+      0,
+      0,
+      0
+    ],
+    "localHp": 0,
+    "mainPawnPresent": false,
+    "mainPawnParkedLive": false,
+    "supportPawnsCount": 0,
+    "liveTransformWrites": 0,
+    "canonicalRentalsCount": 0,
+    "canonicalRentalIds": [],
+    "crunchWorkerBusy": false,
+    "backupVerifiedReal": true,
+    "backupError": "",
+    "gatesOk": true,
+    "state": "Solo",
+    "epoch": 0,
+    "sessionId": 0,
+    "localPlayerId": 0,
+    "isHost": false,
+    "activeHumanCount": 0,
+    "slotRoles": [
+      "Empty",
+      "Empty",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "VanillaSinglePlayer",
+    "riftUploadsBlocked": false,
+    "saveWriteInProgress": false,
+    "saveObserveCount": 0,
+    "riftObserveCount": 0,
+    "blockedRiftUploads": 0,
+    "aiSuppressedTicks": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "rewardsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "errors": []
+  },
+  "inworld_loaded": false,
+  "close": {
+    "closed": true,
+    "was_running": true,
+    "game": "dd1",
+    "pids": [
+      41584
+    ],
+    "method": "in_process_harness_quit",
+    "remaining_pids": []
+  },
+  "dd1_config_restored": true,
+  "save_restore": {
+    "game": "dd1",
+    "ok": true,
+    "output": "Restore complete: 9 file(s) verified and atomically restored to C:\\Program Files (x86)\\Steam\\userdata\\<STEAM_ID>\\367500"
+  },
+  "post_saves": {
+    "game": "dd1",
+    "ok": true,
+    "output": "Verified 9 file(s): 0 mismatches, ALL VERIFIED"
+  }
+}

@@ -1,0 +1,135 @@
+﻿uptime_ms=150970046 event=build sha256=60666c7fab078b3bb3f83c1d5784e599e0b2088a23d0199a7bb9a428c4bff84a verified=true
+uptime_ms=150970046 event=initialized phase=2B
+uptime_ms=150970046 event=dd2_method method=via.Transform::get_UniversalPosition() return=via.Position verified=true
+uptime_ms=150970046 event=dd2_method method=via.Transform::set_UniversalPosition(via.Position) return=System.Void verified=true
+uptime_ms=150970046 event=dd2_method method=via.Transform::get_Position() return=via.vec3 verified=true
+uptime_ms=150970046 event=dd2_method method=via.Transform::set_Position(via.vec3) return=System.Void verified=true
+uptime_ms=150970046 event=dd2_method method=via.Transform::get_Rotation() return=via.Quaternion verified=true
+uptime_ms=150970046 event=dd2_method method=via.Transform::set_Rotation(via.Quaternion) return=System.Void verified=true
+uptime_ms=150970046 event=dd2_method method=app.PawnManager::safeWarp(app.Character,via.Position,via.Quaternion) return=System.Void verified=true
+uptime_ms=150970046 event=dd2_transform via.Position=24 via.vec3=16 via.Quaternion=16 usesUniversalPosition=true
+uptime_ms=150970046 event=dd2_method method=app.Character::get_Hp() return=System.Single verified=true
+uptime_ms=150970046 event=dd2_method method=app.Character::get_OriginalMaxHp() return=System.Single verified=true
+uptime_ms=150970046 event=dd2_method method=app.Character::get_ReducedMaxHp() return=System.Single verified=true
+uptime_ms=150970046 event=dd2_method method=app.Character::get_OriginalHpRatio() return=System.Single verified=true
+uptime_ms=150970046 event=dd2_method method=app.Character::get_Hit() return=app.HitController verified=true
+uptime_ms=150970046 event=dd2_method method=app.Character::get_StaminaManager() return=app.StaminaManager verified=true
+uptime_ms=150970062 event=dd2_method method=app.Character::get_LocomotionStep() return=app.LocomotionAction.EnumStep verified=true
+uptime_ms=150970062 event=dd2_enum type=app.LocomotionAction.EnumStep underlying=System.Int32 bytes=4 verified=true
+uptime_ms=150970062 event=dd2_method method=app.Character::get_CharaID() return=app.CharacterID verified=true
+uptime_ms=150970062 event=dd2_enum type=app.CharacterID underlying=System.UInt32 bytes=4 verified=true
+uptime_ms=150970062 event=dd2_method method=app.PawnManager::get_SavedPartyPawnList() return=System.Collections.Generic.List`1<app.CharacterID> verified=true
+uptime_ms=150970062 event=dd2_method method=System.Collections.Generic.List`1<app.CharacterID>::get_Count() return=System.Int32 verified=true
+uptime_ms=150970062 event=dd2_method method=System.Collections.Generic.List`1<app.CharacterID>::get_Item(System.Int32) return=app.CharacterID verified=true
+uptime_ms=150970062 event=dd2_method method=app.MainFlowManager::get_IsGamePlaying() return=System.Boolean verified=true
+uptime_ms=150970062 event=dd2_method method=app.MainFlowManager::get_IsInGamePhase() return=System.Boolean verified=true
+uptime_ms=150970062 event=dd2_method method=app.MainFlowManager::get_IsTitleMenuPhase() return=System.Boolean verified=true
+uptime_ms=150970062 event=dd2_method method=app.MainFlowManager::get_FlowPhase() return=app.MainFlowManager.Phase verified=true
+uptime_ms=150970062 event=dd2_enum type=app.MainFlowManager.Phase underlying=System.Int32 bytes=4 verified=true
+uptime_ms=150970062 event=dd2_method method=app.MainFlowManager::get_IsLoadedTitleEnvComplete() return=System.Boolean verified=true
+uptime_ms=150970062 event=dd2_method method=app.ui030201::update() return=System.Void verified=true
+uptime_ms=150970062 event=dd2_method method=app.ui030201::getLatestStartType() return=app.MainFlowManager.StartType verified=true
+uptime_ms=150970062 event=dd2_enum type=app.MainFlowManager.StartType underlying=System.Int32 bytes=4 verified=true
+uptime_ms=150970062 event=dd2_method method=app.ui030201::setFlowId(app.ui030201.FlowId,System.Boolean) return=System.Void verified=true
+uptime_ms=150970062 event=dd2_enum type=app.ui030201.FlowId underlying=System.Int32 bytes=4 verified=true
+uptime_ms=150970062 event=dd2_method method=app.MainFlowManager::requestDataSaveAuto(app.MainFlowManager.AutoSaveRequestType,System.Int32,System.Action,System.Action) return=System.Void verified=true
+uptime_ms=150970062 event=dd2_method method=app.MainFlowManager::IsCheckRequestSaveValid(app.MainFlowManager.AutoSaveRequestType) return=System.Boolean verified=true
+uptime_ms=150970062 event=dd2_method method=app.MainFlowManager::IsSlotManual(app.MainFlowManager.AutoSaveRequestType) return=System.Boolean verified=true
+uptime_ms=150970062 event=dd2_enum type=app.MainFlowManager.AutoSaveRequestType underlying=System.Int32 bytes=4 verified=true
+uptime_ms=150970062 event=dd2_method method=app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean) return=System.Void verified=true
+uptime_ms=150970062 event=dd2_hook method=app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[]) matched=true installed=true id=2
+uptime_ms=150970062 event=dd2_hook method=app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[]) matched=true installed=true id=4
+uptime_ms=150970062 event=dd2_hook method=app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[]) matched=true installed=true id=6
+uptime_ms=150970062 event=dd2_hook method=app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[]) matched=true installed=true id=8
+uptime_ms=150970062 event=dd2_hook method=app.SaveDataManager::saveGameSaveData() matched=true installed=true id=10
+uptime_ms=150970062 event=dd2_hook method=app.PawnManager::saveGameSaveData() matched=true installed=true id=12
+uptime_ms=150970062 event=dd2_hook method=app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean) matched=true installed=true id=14
+uptime_ms=150970062 event=dd2_hook method=app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam) matched=true installed=true id=16
+uptime_ms=150970062 event=dd2_hook method=app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam) matched=true installed=true id=18
+uptime_ms=150970062 event=dd2_hook method=app.PossessionManager::addPossessionPointLevelCheck(System.Int32) matched=true installed=true id=20
+uptime_ms=150970062 event=tdb types=200953
+uptime_ms=150970062 event=manager name=app.PawnManager type=true managed=true methods=390 fields=147
+uptime_ms=150970062 event=manager name=app.StrayPawnManager type=true managed=true methods=39 fields=32
+uptime_ms=150970062 event=manager name=app.CharacterManager type=true managed=true methods=234 fields=93
+uptime_ms=150970062 event=manager name=app.Character type=true managed=false methods=1022 fields=500
+uptime_ms=150970062 event=manager name=app.MainFlowManager type=true managed=true methods=165 fields=79
+uptime_ms=150970062 event=manager name=via.Transform type=true managed=false methods=51 fields=0
+uptime_ms=150970062 event=manager name=app.CharacterEditManager type=true managed=true methods=692 fields=578
+uptime_ms=150970062 event=manager name=app.CharacterParameterHolder type=true managed=true methods=4 fields=1
+uptime_ms=150970062 event=manager name=app.CharacterListHolder type=true managed=true methods=14 fields=7
+uptime_ms=150970062 event=manager name=app.EquipmentManager type=true managed=true methods=21 fields=3
+uptime_ms=150970062 event=manager name=app.FormationManager type=true managed=true methods=22 fields=9
+uptime_ms=150970062 event=manager name=app.PartyTaskController type=true managed=false methods=4 fields=1
+uptime_ms=150970062 event=manager name=app.PartyReviveAction type=true managed=false methods=6 fields=2
+uptime_ms=150970062 event=manager name=app.PossessionManager type=true managed=false methods=12 fields=8
+uptime_ms=150970062 event=manager name=app.AIManager type=true managed=true methods=6 fields=4
+uptime_ms=150970062 event=manager name=app.AISituationManager type=true managed=true methods=64 fields=21
+uptime_ms=150970062 event=manager name=app.EnemyManager type=true managed=true methods=95 fields=49
+uptime_ms=150970062 event=manager name=app.MonsterManager type=true managed=true methods=41 fields=26
+uptime_ms=150970062 event=manager name=app.BattleManager type=true managed=true methods=123 fields=78
+uptime_ms=150970062 event=manager name=app.HateManager type=true managed=true methods=20 fields=17
+uptime_ms=150970062 event=manager name=app.HitManager type=true managed=true methods=27 fields=12
+uptime_ms=150970062 event=manager name=app.TalkManager type=true managed=true methods=90 fields=22
+uptime_ms=150970062 event=manager name=app.TalkEventManager type=true managed=true methods=220 fields=95
+uptime_ms=150970062 event=manager name=app.SoundVoiceManager type=true managed=true methods=203 fields=77
+uptime_ms=150970062 event=manager name=app.SoundManagerApp type=true managed=true methods=144 fields=70
+uptime_ms=150970062 event=manager name=app.SoundSpaceManager type=true managed=true methods=149 fields=117
+uptime_ms=150970062 event=manager name=app.MessageManager type=true managed=true methods=29 fields=6
+uptime_ms=150970062 event=manager name=app.GuiManager type=true managed=true methods=1363 fields=505
+uptime_ms=150970062 event=manager name=app.PawnTalkSettings type=true managed=false methods=104 fields=103
+uptime_ms=150970062 event=manager name=app.SaveDataManager type=true managed=true methods=43 fields=18
+uptime_ms=150970062 event=manager name=app.RimStoneManager type=true managed=true methods=41 fields=15
+uptime_ms=150970062 event=manager name=app.OnlinePawnCacheManager type=true managed=false methods=31 fields=13
+uptime_ms=150970062 event=manager name=app.NetworkManager type=true managed=true methods=129 fields=25
+uptime_ms=150970062 event=manager name=app.NetworkModeController type=true managed=false methods=8 fields=1
+uptime_ms=150970062 event=manager name=app.ItemManager type=true managed=true methods=985 fields=481
+uptime_ms=150970062 event=manager name=app.QuestManager type=true managed=true methods=235 fields=138
+uptime_ms=150970062 event=manager name=app.SuddenQuestManager type=true managed=true methods=37 fields=16
+uptime_ms=150970062 event=manager name=app.TimeManager type=true managed=true methods=92 fields=52
+uptime_ms=150970062 event=manager name=app.WeatherManager type=true managed=true methods=131 fields=72
+uptime_ms=150970062 event=manager name=app.MainFlowManager.StartType type=true managed=false methods=0 fields=14
+uptime_ms=150970062 event=manager name=app.MainFlowManager.Phase type=true managed=false methods=0 fields=66
+uptime_ms=150970062 event=manager name=app.MainFlowManager.AutoSaveRequestType type=true managed=false methods=0 fields=59
+uptime_ms=150970062 event=manager name=app.MainFlowContinueClass type=true managed=false methods=7 fields=4
+uptime_ms=150970062 event=manager name=app.ui010101 type=true managed=false methods=22 fields=48
+uptime_ms=150970062 event=manager name=app.UserInputManager type=true managed=true methods=67 fields=18
+uptime_ms=150970062 event=manager name=app.MainFlowManager.SceneType type=true managed=false methods=0 fields=7
+uptime_ms=150970062 event=manager name=app.MainFlowManager.LoadingState type=true managed=false methods=0 fields=21
+uptime_ms=150970062 event=manager name=app.ui030201 type=true managed=false methods=38 fields=68
+uptime_ms=150970062 event=manager name=app.ui030301 type=true managed=false methods=19 fields=34
+uptime_ms=150970062 event=manager name=app.TitleEnvController type=true managed=false methods=12 fields=22
+uptime_ms=150970062 event=manager name=app.MainContentsController type=true managed=false methods=43 fields=10
+uptime_ms=150970062 event=manager name=app.ui030201.FlowId type=true managed=false methods=0 fields=42
+uptime_ms=150970062 event=manager name=app.TitleEnvController.Phase type=true managed=false methods=0 fields=6
+uptime_ms=150970062 event=manager name=app.HitController type=true managed=false methods=450 fields=190
+uptime_ms=150970062 event=manager name=app.StaminaManager type=true managed=false methods=38 fields=11
+uptime_ms=150970062 event=manager name=via.physics.CharacterController type=true managed=false methods=74 fields=0
+uptime_ms=150970062 event=manager name=via.physics.RequestSetCollider type=true managed=false methods=48 fields=0
+uptime_ms=150970062 event=manager name=app.network.NetworkError type=true managed=false methods=2 fields=0
+uptime_ms=150970062 event=manager name=app.network.NetworkError.ErrorCause type=true managed=false methods=0 fields=78
+uptime_ms=150970062 event=manager name=app.OnlineState type=true managed=false methods=0 fields=6
+uptime_ms=150970078 event=index_reused path=dd2_coop_types.txt
+uptime_ms=150970125 event=dd2_backup_verified ok=true files=7 backupFiles=7 backupError=""
+uptime_ms=150970171 event=native_sigs types=60 methods=7906 fields=4197 written=true
+uptime_ms=150992046 event=dd2_backup_verified ok=true files=7 backupFiles=7 backupError=""
+uptime_ms=150992140 event=test_gates ok=true hooksArmed=true riftUploadsBlocked=false
+uptime_ms=150992296 event=harness_start testHarnessMode=true syntheticBackupVerified=false backupVerifiedReal=true host=true port=47722 canonicalRentalsCount=0
+uptime_ms=150992296 event=dd2_requested_offline_play ok=true
+uptime_ms=150996250 event=dd2_start_latest_armed hookId=22
+uptime_ms=150996265 event=dd2_title_ui_start flowNow=5 latest=9 setFlowOk=true
+uptime_ms=150996687 event=dd2_rift_online_blocked has_on_success=true has_on_error=true queued=true
+uptime_ms=150996687 event=dd2_rift_online_error_dispatched ok=true cause=3
+uptime_ms=150996703 event=dd2_pawn_cache_upload_blocked
+uptime_ms=151003046 event=dd2_party_loaded canonicalRentalsCount=3
+uptime_ms=151004031 event=dd2_hp_diag charHp=796.7977 origMax=875.4 reducedMax=796.7977 ratio=0.91020983 hitHp=796.7977 hitReducedField=796.7977 stamFn=976.605 stamField=976.605 stamMaxField=976.605
+uptime_ms=151005640 event=dd2_voice_grant ownerPlayerId=2 utteranceId=102 speakerLabel="LiveBot2 (BotPawn2)" voiceTypeId=12 pitchQ8=0
+uptime_ms=151008796 event=dd2_voice_grant ownerPlayerId=3 utteranceId=103 speakerLabel="LiveBot3 (BotPawn3)" voiceTypeId=13 pitchQ8=16
+uptime_ms=151010484 event=dd2_main_pawn parked=true visibility=true ai=true navigation=true collision=true hit=true requestSet=true
+uptime_ms=151011968 event=dd2_voice_grant ownerPlayerId=4 utteranceId=104 speakerLabel="LiveBot4 (BotPawn4)" voiceTypeId=14 pitchQ8=32
+uptime_ms=151012796 event=dd2_rift_online_blocked has_on_success=false has_on_error=false queued=false
+uptime_ms=151012796 event=dd2_trigger_online_test blocked=true
+uptime_ms=151015046 event=dd2_autosave_request type=8
+uptime_ms=151015046 event=dd2_trigger_autosave
+uptime_ms=151016187 event=dd2_voice_grant ownerPlayerId=4 utteranceId=204 speakerLabel="LiveBot4 (BotPawn4)" voiceTypeId=14 pitchQ8=32
+uptime_ms=151018796 event=dd2_voice_grant ownerPlayerId=1 utteranceId=1 speakerLabel="Player1 (Pawn1)" voiceTypeId=1 pitchQ8=0
+uptime_ms=151019890 event=harness_quit_requested

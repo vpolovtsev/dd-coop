@@ -1,0 +1,352 @@
+#include "dd1_overlay.hpp"
+
+#ifndef DD1_SIG_TEST
+#include "dd1_runtime.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <windowsx.h>
+
+namespace dd1 {
+namespace {
+constexpr wchar_t className[] = L"DD1CoopLobbyWindow";
+constexpr int width = 512, height = 512, lineHeight = 30;
+constexpr COLORREF ink = RGB(19, 24, 30), card = RGB(38, 47, 56), gold = RGB(237, 199, 128),
+                   ivory = RGB(246, 241, 230), muted = RGB(172, 186, 194),
+                   mint = RGB(125, 221, 182), coral = RGB(255, 146, 125);
+
+std::wstring wide(const std::string& text) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring value(static_cast<size_t>(n), L' ');
+    if (n) MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), value.data(), n);
+    return value;
+}
+
+bool gameWindow(HWND window) {
+    DWORD pid{};
+    GetWindowThreadProcessId(window, &pid);
+    return pid == GetCurrentProcessId() && IsWindowVisible(window) && !GetWindow(window, GW_OWNER) &&
+           !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW);
+}
+
+BOOL CALLBACK findGame(HWND window, LPARAM result) {
+    if (!gameWindow(window)) return TRUE;
+    *reinterpret_cast<HWND*>(result) = window;
+    return FALSE;
+}
+
+void copyId(HWND window, std::uint64_t id) {
+    if (!id) return;
+    const auto text = std::to_wstring(id);
+    if (!OpenClipboard(window)) return;
+    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (memory) {
+        if (auto* dest = GlobalLock(memory)) {
+            std::memcpy(dest, text.c_str(), bytes);
+            GlobalUnlock(memory);
+            if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory)) memory = nullptr;
+        }
+        if (memory) GlobalFree(memory);
+    }
+    CloseClipboard();
+}
+
+HFONT font(int size, int weight) {
+    return CreateFontW(-size, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                       CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+}
+
+void fill(HDC dc, RECT area, COLORREF color) {
+    SetDCBrushColor(dc, color);
+    FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+}
+
+void label(HDC dc, RECT area, const std::wstring& text, COLORREF color = ivory, UINT align = DT_LEFT) {
+    SetTextColor(dc, color);
+    DrawTextW(dc, text.c_str(), -1, &area, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align);
+}
+
+struct Button {
+    RECT rect;
+    const wchar_t* title;
+    const char* command;
+};
+constexpr Button buttons[]{
+    {{310, 58, 492, 92}, L"Verify Backup", "verify_backup_default"},
+    {{20, 106, 250, 142}, L"Host Steam Co-op   F6", "host_steam"},
+    {{262, 106, 492, 142}, L"Invite Friends   F7", "invite_steam"},
+    {{398, 150, 492, 180}, L"Copy", "copy"},
+    {{278, 190, 356, 223}, L"Join", "join"},
+    {{20, 234, 492, 266}, L"Join Invited Lobby", "invited"},
+    {{20, 360, 250, 394}, L"Host speaks in 3P", "hostVoice"},
+    {{262, 360, 492, 394}, L"3D Audible Voice", "audio"},
+    {{20, 406, 180, 442}, L"Quick Callout   F8", "voice_emote 6"},
+    {{190, 406, 334, 442}, L"Stop Co-op", "stop_coop"},
+    {{344, 406, 492, 442}, L"Recover Fault", "recover_fault"}
+};
+
+struct Windows {
+    Dd1CoopRuntime& runtime;
+    HINSTANCE module{};
+    HWND game{}, panel{}, bar{}, edit{};
+    HFONT body{font(16, FW_MEDIUM)}, heading{font(24, FW_SEMIBOLD)}, subtitle{font(19, FW_SEMIBOLD)};
+    OverlaySnapshot view;
+    bool open{};
+    bool keys[4]{};
+    std::wstring feedback;
+    ULONGLONG feedbackUntil{};
+
+    explicit Windows(Dd1CoopRuntime& source) : runtime(source) {}
+    ~Windows() {
+        if (panel) DestroyWindow(panel);
+        if (bar) DestroyWindow(bar);
+        if (module) UnregisterClassW(className, module);
+        DeleteObject(body);
+        DeleteObject(heading);
+        DeleteObject(subtitle);
+    }
+
+    std::uint64_t invitation() const {
+        return view.pendingInviteLobbyId ? view.pendingInviteLobbyId : view.launchConnectLobbyId;
+    }
+
+    void inform(std::wstring text) {
+        feedback = std::move(text);
+        feedbackUntil = GetTickCount64() + 2000;
+    }
+
+    void closePanel() {
+        open = false;
+        if (GetForegroundWindow() == panel && gameWindow(game)) SetForegroundWindow(game);
+        ShowWindow(panel, SW_HIDE);
+    }
+
+    void act(std::string_view command) {
+        if (command == "copy") {
+            if (view.steamLobbyId) copyId(panel, view.steamLobbyId);
+            return;
+        }
+        std::string line(command);
+        if (command == "join") {
+            wchar_t id[22]{};
+            GetWindowTextW(edit, id, static_cast<int>(std::size(id)));
+            line = "join_steam ";
+            for (const wchar_t c : std::wstring_view(id)) {
+                if (c < L'0' || c > L'9') return inform(L"Enter a numeric lobby ID");
+                line += static_cast<char>(c);
+            }
+            if (!id[0]) return inform(L"Paste a Steam lobby ID first");
+        } else if (command == "invited") {
+            if (!invitation()) return;
+            line = "join_steam " + std::to_string(invitation());
+        } else if (command == "hostVoice") {
+            line = view.hostSpeaksIn3P ? "set_host_speaks_3p 0" : "set_host_speaks_3p 1";
+        } else if (command == "audio") {
+            line = view.audioVoiceEnabled ? "set_audio_voice 0" : "set_audio_voice 1";
+        }
+        if (!runtime.enqueueUserCommand(line)) inform(L"Command queue full");
+    }
+
+    void drawPanel(HDC dc) const {
+        SelectObject(dc, heading);
+        label(dc, {20, 6, 295, 49}, L"Co-op Lobby", gold);
+        SelectObject(dc, body);
+        label(dc, {210, 6, 492, 49}, wide(view.state + "  /  " + view.transportMode) + L"     F9  Close", muted, DT_RIGHT);
+        fill(dc, {20, 48, 492, 49}, card);
+        label(dc, {20, 58, 300, 92}, view.backupVerifiedReal ? L"BACKUP   Verified" : L"BACKUP   Verification required",
+              view.backupVerifiedReal ? mint : gold);
+        const auto lobby = view.steamLobbyId ? std::to_wstring(view.steamLobbyId) : wide(view.steamState);
+        label(dc, {20, 150, 390, 180}, L"Steam lobby   " + lobby + L"    (" +
+              std::to_wstring(view.steamMembersCount) + L"/4)", ivory);
+        label(dc, {370, 190, 492, 223}, L"Lobby ID", muted);
+        if (!invitation()) label(dc, {20, 234, 492, 266}, L"No pending Steam invite", muted, DT_CENTER);
+        label(dc, {20, 273, 265, 298}, L"PARTY   " + std::to_wstring(view.activeHumanCount) + L"/4", gold);
+        label(dc, {245, 273, 492, 298}, view.faulted ? L"Save / Rift guard   Fault" :
+              view.guardActive ? L"Save / Rift guard   Active" : L"Save / Rift guard   Idle",
+              view.faulted ? coral : view.guardActive ? mint : muted, DT_RIGHT);
+        for (unsigned i = 0; i < view.slotRoles.size(); ++i) {
+            const int x = 20 + static_cast<int>(i) * 119;
+            label(dc, {x, 299, x + 116, 324}, std::to_wstring(i + 1) + L"  " + wide(view.slotRoles[i]));
+        }
+        label(dc, {20, 325, 240, 351}, L"Main Pawn   " + wide(view.mainPawnMode), muted);
+        label(dc, {240, 325, 492, 351}, view.extraPuppetActive ? L"X   " + wide(view.extraPuppetName) :
+              L"X   Inactive", view.extraPuppetActive ? mint : muted, DT_RIGHT);
+        POINT mouse{};
+        GetCursorPos(&mouse);
+        ScreenToClient(panel, &mouse);
+        for (const auto& b : buttons) {
+            const std::string_view cmd = b.command;
+            if (cmd == "invited" && !invitation()) continue;
+            std::wstring title = b.title;
+            const bool toggle = cmd == "hostVoice" || cmd == "audio";
+            const bool checked = cmd == "hostVoice" ? view.hostSpeaksIn3P : view.audioVoiceEnabled;
+            if (toggle) title += checked ? L"   ON" : L"   OFF";
+            if (cmd == "invited") title += L"   " + std::to_wstring(invitation());
+            fill(dc, b.rect, PtInRect(&b.rect, mouse) ? RGB(66, 77, 86) : card);
+            label(dc, b.rect, title, toggle && checked ? mint : cmd == "host_steam" ? gold : ivory, DT_CENTER);
+        }
+        label(dc, {20, 450, 492, 476}, feedbackUntil > GetTickCount64() ? feedback : wide(view.message), gold);
+        label(dc, {20, 476, 492, 503}, L"F6  Host      F7  Invite      F8  Callout      F9  Lobby", muted, DT_CENTER);
+    }
+
+    void paint(HWND window) const {
+        PAINTSTRUCT ps{};
+        HDC screen = BeginPaint(window, &ps);
+        RECT area{};
+        GetClientRect(window, &area);
+        HDC dc = CreateCompatibleDC(screen);
+        auto bitmap = CreateCompatibleBitmap(screen, area.right, area.bottom);
+        if (dc && bitmap) {
+            auto old = SelectObject(dc, bitmap);
+            SetBkMode(dc, TRANSPARENT);
+            fill(dc, area, ink);
+            if (window == panel) drawPanel(dc);
+            else {
+                SelectObject(dc, subtitle);
+                int y = 5;
+                for (const auto& entry : view.subtitles) {
+                    label(dc, {10, y, area.right - 10, y + lineHeight},
+                          wide(entry.speakerLabel + ": \"" + entry.lineText + "\" " + entry.directionCue), ivory, DT_CENTER);
+                    y += lineHeight;
+                }
+            }
+            BitBlt(screen, 0, 0, area.right, area.bottom, dc, 0, 0, SRCCOPY);
+            SelectObject(dc, old);
+        }
+        if (dc) DeleteDC(dc);
+        if (bitmap) DeleteObject(bitmap);
+        EndPaint(window, &ps);
+    }
+
+    static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) noexcept {
+        if (msg == WM_NCCREATE) {
+            const auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        }
+        auto* ui = reinterpret_cast<Windows*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        try {
+            if (ui) {
+                if (msg == WM_ERASEBKGND) return 1;
+                if (msg == WM_PAINT) { ui->paint(hwnd); return 0; }
+                if (msg == WM_CLOSE) { ui->closePanel(); return 0; }
+                if (hwnd == ui->bar && msg == WM_NCHITTEST) return HTTRANSPARENT;
+                if (hwnd == ui->panel && msg == WM_LBUTTONUP) {
+                    const POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                    for (const auto& b : buttons)
+                        if (PtInRect(&b.rect, point)) ui->act(b.command);
+                    return 0;
+                }
+            }
+        } catch (...) { return 0; }
+        return DefWindowProcW(hwnd, msg, w, l);
+    }
+
+    bool create() {
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                className, &module)) return false;
+        WNDCLASSW cls{};
+        cls.hInstance = module;
+        cls.lpszClassName = className;
+        cls.lpfnWndProc = proc;
+        cls.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+        if (!RegisterClassW(&cls)) return false;
+        constexpr DWORD style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        panel = CreateWindowExW(style, className, L"Co-op Lobby", WS_POPUP | WS_CLIPCHILDREN,
+                                0, 0, width, height, nullptr, nullptr, module, this);
+        bar = CreateWindowExW(style | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, className, L"Pawn subtitles",
+                              WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, module, this);
+        if (!panel || !bar) return false;
+        SetLayeredWindowAttributes(panel, 0, 248, LWA_ALPHA);
+        SetLayeredWindowAttributes(bar, 0, 224, LWA_ALPHA);
+        edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_AUTOHSCROLL,
+                               20, 190, 248, 33, panel, nullptr, module, nullptr);
+        if (!edit) return false;
+        SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(body), TRUE);
+        SendMessageW(edit, EM_SETLIMITTEXT, 20, 0);
+        return true;
+    }
+
+    void update() {
+        if (!gameWindow(game)) {
+            game = nullptr;
+            EnumWindows(findGame, reinterpret_cast<LPARAM>(&game));
+        }
+        const auto foreground = GetForegroundWindow();
+        RECT client{};
+        POINT origin{};
+        const bool visible = game && !IsIconic(game) && (foreground == game || (open && foreground == panel)) &&
+                             GetClientRect(game, &client) && ClientToScreen(game, &origin);
+        view = runtime.overlaySnapshot();
+        for (int i = 0; i < 4; ++i) {
+            const bool down = (GetAsyncKeyState(VK_F6 + i) & 0x8000) != 0;
+            const bool hit = down && !keys[i];
+            keys[i] = down;
+            if (!hit || !visible || view.testHarnessMode) continue;
+            if (i == 3) {
+                if (open) closePanel();
+                else open = true;
+            } else if (foreground == game) {
+                constexpr const char* hotkeys[]{"host_steam", "invite_steam", "voice_emote 6"};
+                act(hotkeys[i]);
+            }
+        }
+        if (!visible || view.testHarnessMode) {
+            ShowWindow(panel, SW_HIDE);
+            ShowWindow(bar, SW_HIDE);
+            return;
+        }
+        const int center = origin.x + client.right / 2;
+        const int bottom = origin.y + client.bottom;
+        const int barHeight = static_cast<int>(view.subtitles.size()) * lineHeight + 10;
+        constexpr UINT flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        if (open) {
+            SetWindowPos(panel, HWND_TOPMOST, center - width / 2, origin.y + std::max(0L, (client.bottom - height) / 2),
+                         width, height, flags);
+            InvalidateRect(panel, nullptr, FALSE);
+        }
+        if (view.subtitles.empty()) ShowWindow(bar, SW_HIDE);
+        else {
+            const int w = std::clamp(client.right - 40L, 1L, 1080L);
+            SetWindowPos(bar, HWND_TOPMOST, center - w / 2, bottom - barHeight - 28, w, barHeight, flags);
+            InvalidateRect(bar, nullptr, FALSE);
+        }
+    }
+};
+
+void run(std::stop_token stop, Dd1CoopRuntime& runtime) noexcept {
+    try {
+        Windows ui(runtime);
+        if (!ui.create()) return;
+        while (!stop.stop_requested()) {
+            MSG msg{};
+            while (!stop.stop_requested() && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) return;
+                if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) ui.closePanel();
+                else if (msg.hwnd == ui.edit && msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) ui.act("join");
+                else {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            ui.update();
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 40, QS_ALLINPUT);
+        }
+    } catch (...) {
+        OutputDebugStringW(L"DD1 co-op overlay stopped\n");
+    }
+}
+} // namespace
+
+void Dd1Overlay::update(Dd1CoopRuntime& runtime, bool enabled) noexcept {
+    if (!enabled) {
+        worker_ = {};
+    } else if (!worker_.joinable()) {
+        try { worker_ = std::jthread(run, std::ref(runtime)); }
+        catch (...) { OutputDebugStringW(L"DD1 co-op overlay unavailable\n"); }
+    }
+}
+} // namespace dd1
+#else
+void dd1::Dd1Overlay::update(Dd1CoopRuntime&, bool) noexcept {}
+#endif

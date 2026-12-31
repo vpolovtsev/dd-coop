@@ -1,0 +1,108 @@
+#pragma once
+
+#include "ddcoop/game_adapter.hpp"
+#include <reframework/API.hpp>
+
+#include <array>
+#include <cstring>
+#include <optional>
+#include <span>
+#include <type_traits>
+#include <vector>
+
+namespace ddcoop::dd2::sdk {
+
+using Object = REFrameworkManagedObjectHandle;
+using Method = REFrameworkMethodHandle;
+using Type = REFrameworkTypeDefinitionHandle;
+
+// Managed access is scoped to UpdateBehavior and pre-Terminate cleanup.
+class UpdateScope {
+public:
+    UpdateScope() noexcept;
+    ~UpdateScope();
+    UpdateScope(const UpdateScope&) = delete;
+    UpdateScope& operator=(const UpdateScope&) = delete;
+};
+bool onUpdate() noexcept;
+bool tdbReady();
+
+Type findType(const char* name);
+Method findMethod(const char* type, const char* signature, const char* result);
+Method findInheritedMethod(const char* type, const char* signature, const char* result);
+Method resolveOnlineErrorInvoke(Object onError);
+Object getManagedSingleton(const char* type);
+bool invokeMethod(Method method, Object self, reframework::InvokeRet& result, std::span<void*> args = {});
+
+template<class T>
+std::optional<T> read(Method method, Object self, std::span<void*> args = {}) {
+    static_assert(std::is_trivially_copyable_v<T> && sizeof(T) <= 128);
+    reframework::InvokeRet result{};
+    if (!invokeMethod(method, self, result, args)) return std::nullopt;
+    T value{};
+    std::memcpy(&value, result.bytes.data(), sizeof(T));
+    return value;
+}
+
+Object getObject(Object self, const char* owner, const char* signature, const char* result,
+                 std::span<void*> args = {});
+bool isSaveDataManagerBusy();
+void verifyTransformMethods();
+Object manualPlayer();
+CharacterProfileMsg captureProfile(Object character, ActorKind kind);
+// Borrowed for this update only. Preserve array indices even for inactive entries.
+std::span<const Object> enemies(bool includeDead = false);
+bool isEnemyDead(Object enemy);
+std::optional<float> enemyHp(Object enemy);
+std::optional<Vec3> characterPosition(Object character);
+bool setEnemyHp(Object enemy, float hp);
+int32_t characterExp(Object character);
+bool addExpNotice(int32_t arisenXp, int32_t pawnXp);
+bool addGetGoldNotice(int32_t gold);
+bool addGetItemNotice(int32_t itemId, int32_t count);
+std::optional<int32_t> commonLootItem(uint32_t roll);
+bool canGrantItem(int32_t itemId, int32_t count, uint32_t charaId);
+// Call only after a loot table has resolved to a verified DD2 item.
+bool grantVerifiedItem(int32_t itemId, int32_t count);
+bool applyMotion(Object character, uint32_t motionId);
+bool sampleMotion(Object character, uint32_t& motionId, uint32_t& bankId);
+bool isClimbingCharacter(Object character);
+bool comebackMainPawn();
+struct ActiveQuestState {
+    uint32_t questId{};
+    uint32_t stage{};
+    uint8_t kind{};
+};
+std::vector<ActiveQuestState> sampleActiveQuests();
+bool validPose(Vec3 position, Quat rotation);
+ActorStateSample sampleTransform(Object character, uint32_t* motionBankId = nullptr);
+void clearMotionHistory();
+bool usesUniversalPosition() noexcept;
+// Borrowed handles for this update only.
+struct PawnCharacters {
+    Object manager{};
+    Object main{};
+    std::array<Object, 2> support{};
+    unsigned count{};
+    Object previous{};
+};
+PawnCharacters findPawns(uintptr_t previous = 0);
+std::optional<uint32_t> characterId(Object character);
+std::optional<std::vector<uint32_t>> readCanonicalPartyIds();
+bool isGamePlaying();
+bool isInGamePhase();
+bool isTitleMenuPhase();
+int32_t flowPhase();
+bool isTitleEnvComplete();
+bool startLatestSave();
+void expireTitleStart() noexcept;
+void shutdownTitleHook() noexcept;
+bool triggerAutosave();
+bool triggerOnlineTest();
+bool nudgeMainPawn(float dx, float dz);
+bool testDismissPawn(uint32_t& charId);
+enum class TransformResult { Failed, Deferred, Applied };
+TransformResult applyTransform(Object character, const ActorStateSample& state, bool allowPawnWarp = true);
+uint64_t safeWarpCount() noexcept;
+
+} // namespace ddcoop::dd2::sdk

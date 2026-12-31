@@ -1,0 +1,319 @@
+#include "dd1_hooks.hpp"
+#include "dd1_runtime.hpp"
+#include "dinput_inject.hpp"
+
+#include <MinHook.h>
+#include <atomic>
+#include <bit>
+#include <intrin.h>
+#include <vector>
+
+namespace dd1::dd1_hooks {
+namespace {
+using Word = std::uintptr_t;
+using Counter = std::atomic<std::uint64_t>;
+Counter saveObserveCount_{}, riftObserveCount_{}, blockedRiftUploads_{}, aiSuppressedTicks_{}, steamCallbackTicks_{};
+std::atomic<bool> hooksArmed_{}, steamHookArmed_{}, riftUploadsBlocked_{};
+std::atomic<ddcoop::SaveMode> saveMode_{ddcoop::SaveMode::VanillaSinglePlayer};
+std::atomic<Word> suppressed_[3]{};
+std::atomic<DWORD> gameThreadId_{};
+std::atomic<bool> ticking_{};
+std::atomic<unsigned> saveWriteInProgress_{};
+SRWLOCK saveLock = SRWLOCK_INIT;
+bool saveNotified{}; // protected by saveLock
+std::atomic<unsigned> inFlight{};
+enum class Routing { Active, Restored, PassThrough };
+std::atomic<Routing> routing{Routing::Active};
+Dd1CoopRuntime* runtime{};
+const Log* logger{};
+
+struct Target {
+    void* entry{};
+    void* trampoline{};
+
+    template<class Fn>
+    Fn original() const noexcept {
+        return std::bit_cast<Fn>(routing == Routing::Restored ? entry : trampoline);
+    }
+};
+Target save, upload, payload, update, keyboardUpdate, steam;
+struct Invocation {
+    Invocation() noexcept { ++inFlight; }
+    ~Invocation() { --inFlight; }
+};
+
+// Nested/overlapping serializers share the one sanitizer transaction. Count
+// the entire native call even in Solo. Do not hold the lock across game code.
+void* __cdecl beginSave() noexcept {
+    ++inFlight;
+    ++saveObserveCount_;
+    AcquireSRWLockExclusive(&saveLock);
+    if (++saveWriteInProgress_ == 1) {
+        // Solo saves also retire an earlier backup verification.
+        saveNotified = routing == Routing::Active;
+        if (saveNotified) runtime->onSaveBegin();
+    }
+    ReleaseSRWLockExclusive(&saveLock);
+    return save.original<void*>();
+}
+
+void __cdecl endSave() noexcept {
+    AcquireSRWLockExclusive(&saveLock);
+    if (saveWriteInProgress_ == 1 && saveNotified) runtime->onSaveEnd();
+    --saveWriteInProgress_;
+    ReleaseSRWLockExclusive(&saveLock);
+    --inFlight;
+}
+
+// All six callers pass the destination in ESI, no stack arguments, C3.
+// Reserve 12 bytes so the nested call preserves the incoming stack alignment.
+// [ebp+36] is the first scratch dword above pushfd/pushad. Save x87/SSE
+// state as well as the GPRs and flags around each C++ helper.
+__declspec(naked) void saveDetour() {
+    __asm {
+        lea esp, [esp-12]
+        pushfd
+        pushad
+        mov ebp, esp
+        and esp, -16
+        sub esp, 512
+        fxsave [esp]
+        cld
+        call beginSave
+        mov [ebp+36], eax
+        fxrstor [esp]
+        mov esp, ebp
+        popad
+        popfd
+        call dword ptr [esp]
+        pushfd
+        pushad
+        mov ebp, esp
+        and esp, -16
+        sub esp, 512
+        fxsave [esp]
+        cld
+        call endSave
+        fxrstor [esp]
+        mov esp, ebp
+        popad
+        popfd
+        lea esp, [esp+12]
+        ret
+    }
+}
+
+bool blockRift(const char* site) noexcept {
+    ++riftObserveCount_;
+    if (routing != Routing::Active || !riftUploadsBlocked_) return false;
+    ++blockedRiftUploads_;
+    logger->write("event=rift_upload_blocked site=%s", site);
+    return true;
+}
+
+using Method = void (__thiscall*)(void*);
+void __fastcall uploadDetour(void* self, void*) noexcept {
+    Invocation call;
+    if (!blockRift("task")) upload.original<Method>()(self);
+}
+
+// 00469B26 pushes ESI. The callee reads [ebp+8] and ends at 00C9EC25 with C2 04 00.
+void __stdcall payloadDetour(void* data) noexcept {
+    Invocation call;
+    if (!blockRift("payload")) payload.original<void (__stdcall*)(void*)>()(data);
+}
+
+void __fastcall updateDetour(void* self, void*) noexcept {
+    Invocation call;
+    if (routing == Routing::Active && saveMode_ == ddcoop::SaveMode::CoopIndividualSanitized && self) {
+        for (const auto& actor : suppressed_) {
+            if (actor.load() == reinterpret_cast<Word>(self)) {
+                ++aiSuppressedTicks_;
+                return;
+            }
+        }
+    }
+    update.original<Method>()(self);
+}
+
+void __fastcall keyboardUpdateDetour(void* self, void*) noexcept {
+    Invocation call;
+    keyboardUpdate.original<Method>()(self);
+    if (routing == Routing::Active && self) dinput_inject::applyToMtKeyboard(self);
+}
+
+void __cdecl steamDetour() noexcept {
+    Invocation call;
+    const auto caller = reinterpret_cast<Word>(_ReturnAddress());
+    steam.original<void (__cdecl*)()>()();
+    // Other modules may pump Steam too. Only DDDA's verified frame call
+    // may establish thread ownership or drive the session.
+    if (routing != Routing::Active || !steamHookArmed_) return;
+#ifdef DD1_SIG_TEST
+    (void)caller; // Synthetic x86 caller in the standalone test executable.
+#else
+    if (caller != 0x0041DDF6) {
+        static std::atomic_flag loggedOtherCaller{};
+        if (!loggedOtherCaller.test_and_set()) {
+            logger->write("event=steam_other_caller addr=%08X", static_cast<unsigned>(caller));
+        }
+        return;
+    }
+#endif
+    DWORD unset{};
+    const DWORD id = GetCurrentThreadId();
+    if (gameThreadId_.compare_exchange_strong(unset, id))
+        logger->write("event=dd1_first_steam_tick gameThreadId=%lu", id);
+    else if (unset != id) return;
+    if (ticking_.exchange(true)) return;
+    ++steamCallbackTicks_;
+    runtime->onGameThreadTick();
+#ifdef DD1_SIG_TEST
+    if (fixtureTick) fixtureTick();
+#endif
+    ticking_ = false;
+}
+
+bool installEntries(HookManager& hooks, const Log& log, Dd1CoopRuntime& owner,
+                    const std::array<void*, 5>& entries) noexcept {
+    runtime = &owner;
+    logger = &log;
+    const auto install = [&](Target& target, size_t index, auto detour) {
+        target.entry = entries[index];
+        return hooks.install(target.entry, std::bit_cast<void*>(detour), &target.trampoline);
+    };
+    if (!install(save, 0, &saveDetour) || !install(upload, 1, &uploadDetour) ||
+        !install(payload, 2, &payloadDetour) || !install(update, 3, &updateDetour) ||
+        !install(keyboardUpdate, 4, &keyboardUpdateDetour)) {
+        log.write("WARN phase2 hook install failed, rolling back");
+        disableAndDrain();
+        return false;
+    }
+    hooksArmed_ = true;
+    log.write("event=phase2_hooks_armed");
+    return true;
+}
+} // namespace
+
+#ifdef DD1_SIG_TEST
+bool installFixtures(HookManager& hooks, const Log& log, Dd1CoopRuntime& owner,
+                     const std::array<void*, 6>& entries) {
+    if (!hooks.initialize() || !installEntries(hooks, log, owner,
+            {entries[0], entries[1], entries[2], entries[3], entries[4]})) return false;
+    steam.entry = entries[5];
+    steamHookArmed_ = hooks.install(steam.entry, std::bit_cast<void*>(&steamDetour), &steam.trampoline);
+    return steamHookArmed_;
+}
+#endif
+
+bool verifySite(Bytes text, Word base, const Signature& sig) {
+    // Both LEAs embed member offsets independent of the image base.
+    if (sig.siteRva == keyboardUpdateRva || sig.siteRva == modelMotionRva)
+        return resolve(text, 0, sig).has_value();
+    // For E8 rel32 verify both the raw displacement and the destination RVA.
+    if (sig.siteRva == 0x753650 || sig.siteRva == notifyKeyCallRva) {
+        const auto delta = resolve(text, 0, sig);
+        const auto target = sig.siteRva == notifyKeyCallRva ? notifyKeyRva : 0x761280u;
+        return delta && sig.siteRva + sig.operand + 4 + *delta == target;
+    }
+    return resolve(text, base, sig).has_value();
+}
+
+bool installPhase2Hooks(HookManager& hooks, Word base, const Log& log, Dd1CoopRuntime& owner) {
+    std::vector<std::uint8_t> snapshot(textSize);
+    SIZE_T copied{};
+    if (base != 0x400000 || !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(base + textRva),
+                                              snapshot.data(), snapshot.size(), &copied) || copied != textSize) {
+        log.write("WARN phase2_sig_mismatch unreadable .text or unexpected base");
+        return false;
+    }
+    for (const auto& sig : phase2Signatures) {
+        if (!verifySite(snapshot, base, sig)) {
+            log.write("WARN phase2_sig_mismatch site=%s", sig.name);
+            return false;
+        }
+    }
+    if (!verifySite(snapshot, base, sPadFocusCheck)) {
+        log.write("WARN phase2_sig_mismatch site=%s", sPadFocusCheck.name);
+        return false;
+    }
+
+    // Keep detour code mapped even for a thread suspended between the
+    // patched jump and its in-flight increment during shutdown.
+    HMODULE pinned{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                            reinterpret_cast<LPCWSTR>(&save), &pinned) || !hooks.initialize()) {
+        log.write("WARN phase2 initialization failed");
+        return false;
+    }
+    std::array<void*, 5> entries{};
+    for (size_t i = 0; i < entries.size(); ++i)
+        entries[i] = reinterpret_cast<void*>(base + phase2Signatures[i].siteRva);
+    if (!installEntries(hooks, log, owner, entries)) return false;
+    tryInstallSteamCallbackHook(hooks, log);
+    return true;
+}
+
+bool tryInstallSteamCallbackHook(HookManager& hooks, const Log& log) noexcept {
+    if (!hooksArmed_ || steamHookArmed_ || steam.entry) return steamHookArmed_;
+    const auto module = GetModuleHandleW(L"steam_api.dll");
+    if (!module) return false;
+    steam.entry = std::bit_cast<void*>(GetProcAddress(module, "SteamAPI_RunCallbacks"));
+    if (!steam.entry || !hooks.install(steam.entry, std::bit_cast<void*>(&steamDetour), &steam.trampoline)) {
+        log.write("WARN SteamAPI_RunCallbacks hook unavailable");
+        return false;
+    }
+    steamHookArmed_ = true;
+    log.write("event=steam_callback_hook_armed");
+    return true;
+}
+
+bool disableAndDrain() noexcept {
+    if (!runtime) return routing != Routing::PassThrough;
+    // Keep Steam ticks alive until the game thread has unparked the Main
+    // Pawn. The monitor cannot safely touch an actor or its Draw bit.
+#ifdef DD1_SIG_TEST
+    // The standalone fixture drains synchronously on the simulated game thread.
+    ticking_ = gameThreadId_ == GetCurrentThreadId();
+#endif
+    runtime->shutdown();
+#ifdef DD1_SIG_TEST
+    ticking_ = false;
+#endif
+    // Disable before releasing any trampoline. A late arrival after this
+    // fence calls the restored entry directly and ignores the runtime.
+    const bool restored = MH_DisableHook(MH_ALL_HOOKS) == MH_OK;
+    // If a patch could not be removed retain MinHook and its trampolines.
+    routing = restored ? Routing::Restored : Routing::PassThrough;
+    while (inFlight.load()) Sleep(1);
+    steamHookArmed_ = hooksArmed_ = false;
+    runtime = nullptr;
+    logger = nullptr;
+    return restored;
+}
+
+bool hooksArmed() noexcept { return hooksArmed_; }
+bool steamHookArmed() noexcept { return steamHookArmed_; }
+bool gameThreadActive() noexcept { return ticking_ && GetCurrentThreadId() == gameThreadId_; }
+// 0040FBD0 resets both flags before dispatch. Slot 5 sets busy at 0040FABF,
+// then publishes status, done and finally busy=0 at 0040FAE9..0040FAFC.
+bool isCrunchWorkerBusy() noexcept {
+    __try {
+        return imageBase && *reinterpret_cast<const volatile BYTE*>(imageBase + 0x14D8C3F) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true; // An unreadable worker cannot establish a safe point.
+    }
+}
+bool isSaveWriteInProgress() noexcept { return saveWriteInProgress_ > 0 || isCrunchWorkerBusy(); }
+void setRiftBlocked(bool blocked) noexcept { riftUploadsBlocked_ = blocked; }
+void setSaveMode(ddcoop::SaveMode mode) noexcept { saveMode_ = mode; }
+void setSuppressedActors(Word main, Word first, Word second) noexcept {
+    suppressed_[0] = main;
+    suppressed_[1] = first;
+    suppressed_[2] = second;
+}
+Telemetry telemetry() noexcept {
+    return {hooksArmed_, steamHookArmed_, isSaveWriteInProgress(), riftUploadsBlocked_, saveMode_, gameThreadId_,
+            saveObserveCount_, riftObserveCount_, blockedRiftUploads_, aiSuppressedTicks_, steamCallbackTicks_};
+}
+} // namespace dd1::dd1_hooks
