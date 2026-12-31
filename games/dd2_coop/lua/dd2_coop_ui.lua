@@ -3,6 +3,8 @@ local status, sampledAt, nextRead = {}, 0, 0
 local floating, f9Down = false, false
 local lobbyInput, portInput, seat = "", "27030", 2
 local feedback, feedbackUntil = "", 0
+local nameplateLive, nameplateFallback = 0, 0
+local nameplateErrorLogged, nameplateOffscreenLogged, nameplateLiveLogged = false, false, false
 local green, red, gold = 0xFF96E399, 0xFF8585FF, 0xFF80D7FF
 
 local function notice(message)
@@ -136,6 +138,7 @@ local function party()
         status.liveMotionWrites or 0, status.hitsApplied or 0, status.climbStatesApplied or 0,
         status.lootDropsApplied or 0, status.questsSynced or 0)
     imgui.text(ok and line or "Sync  unavailable")
+    imgui.text(string.format("Nameplate samples   Live %d   Hidden %d", nameplateLive, nameplateFallback))
     if status.extraPuppetActive then
         local p = status.extraPuppetPos or {}
         imgui.text(string.format("Extra Puppet X   %s   (%.1f, %.1f, %.1f)",
@@ -238,39 +241,101 @@ local function subtitles()
     end)
 end
 
+-- Equivalent to (cid & 0xFFFFFFFF) == (id & 0xFFFFFFFF), including on Lua 5.2
+-- where the bitwise operator would keep the entire script from loading.
+local function uint32(value)
+    if type(value) ~= "number" or value % 1 ~= 0 then return nil end
+    return value % 4294967296
+end
+
+local function validPosition(p)
+    return p and math.abs(p.x) < math.huge and math.abs(p.y) < math.huge and math.abs(p.z) < math.huge
+end
+
+local function headPosition(transform)
+    local head = transform:call("getJointByName(System.String)", "Head")
+    if not head or head:call("get_Valid") == false then return end
+    local p = head:call("get_Position")
+    if validPosition(p) then return Vector3f.new(p.x, p.y + 0.32, p.z) end
+end
+
 local function livePosition(id)
+    id = uint32(id)
+    if not id or id == 0 then return nil, "invalid character ID" end
     local manager = sdk.get_managed_singleton("app.PawnManager")
-    if not manager then return end
-    local pawn = manager:call("getPartyPawn(app.CharacterID,System.Boolean)", id, false)
-    if not pawn then return end
-    local character = pawn:call("get_CachedCharacter") or pawn:call("get_Owner")
-    if not character or character:call("get_CharaID") ~= id then return end
+    if not manager then return nil, "pawn manager unavailable" end
+    local character = nil
+    local list = manager:call("get_PawnCharacterList()")
+    if list then
+        local count = list:call("get_Count()") or 0
+        for i = 0, count - 1 do
+            local candidate = list:call("get_Item(System.Int32)", i)
+            if candidate and uint32(candidate:call("get_CharaID")) == id then
+                character = candidate
+                break
+            end
+        end
+    end
+    if not character then
+        local ok, pawn = pcall(function() return manager:call("getPartyPawn(app.CharacterID,System.Boolean)", id, false) end)
+        if ok and pawn then
+            character = pawn:call("get_CachedCharacter") or pawn:call("get_Owner")
+        end
+    end
+    if not character then return nil, "party pawn missing" end
+    local cid = character:call("get_CharaID")
+    if uint32(cid) ~= id then return nil, "character ID mismatch" end
     local transform = character:call("get_Transform")
-    if transform then return transform:call("get_Position") end
+    if not transform then return nil, "transform unavailable" end
+    local ok, head = pcall(headPosition, transform)
+    if ok and head then return head, true end
+    local p = transform:call("get_Position")
+    if not validPosition(p) then return nil, "live position unavailable" end
+    return Vector3f.new(p.x, p.y + 1.85, p.z), false
+end
+
+local function logDiag(msg)
+    if log and log.info then log.info(msg) else print(msg) end
 end
 
 local function nameplate(actor)
-    local p = actor.renderPosition or {}
-    local x, y, z = p[1], p[2], p[3]
-    if not actor.offLeash and (actor.boundCharaId or 0) ~= 0 then
-        local ok, pos = pcall(livePosition, actor.boundCharaId)
-        if ok and pos then x, y, z = pos.x, pos.y, pos.z end
+    if actor.offLeash or actor.boundCharaId == 0 then return end
+    local live, pos, extra = pcall(livePosition, actor.boundCharaId)
+    if not live or not pos then
+        -- Count suppressed JSON fallbacks. Never project a stale network position.
+        nameplateFallback = nameplateFallback + 1
+        if nameplateFallback == 1 then
+            logDiag("[DD2 Co-op] Nameplate hidden: " .. tostring(live and extra or pos))
+        end
+        return
     end
-    if not x or not y or not z then return end
-    local screen = draw.world_to_screen(Vector3f.new(x, y + 2.05, z))
-    if not screen then return end
+    local usedHead = extra == true
+    nameplateLive = nameplateLive + 1
+    local screen = draw.world_to_screen(pos)
+    if not screen then
+        if not nameplateOffscreenLogged then
+            nameplateOffscreenLogged = true
+            logDiag(string.format("[DD2 Co-op] Nameplate offscreen: %s pos=(%.2f,%.2f,%.2f) head=%s",
+                tostring(actor.displayName or actor.playerId), pos.x, pos.y, pos.z, tostring(usedHead)))
+        end
+        return
+    end
     local name = actor.displayName
     if not name or name == "" then name = "P" .. tostring(actor.playerId) end
     local label = string.format("%s (Lv.%d)", name, actor.level or 1)
     local downed = actor.downed == true
     if downed then label = label .. "  [DOWN]" end
-    if actor.offLeash then label = label .. string.format("  [%.0f m]", actor.distanceM or 0) end
+    if not nameplateLiveLogged then
+        nameplateLiveLogged = true
+        logDiag(string.format("[DD2 Co-op] Nameplate live: %s at (%.1f, %.1f) head=%s",
+            label, screen.x, screen.y, tostring(usedHead)))
+    end
     local ok, size = pcall(imgui.calc_text_size, label)
     local width = ok and size and size.x or #label * 7
     local cx, top = math.floor(screen.x + 0.5), math.floor(screen.y + 0.5)
     local left = cx - math.floor(width * 0.5)
     draw.text(label, left + 1, top + 1, 0xFF08080B)
-    draw.text(label, left, top, downed and red or actor.offLeash and gold or 0xFFFFFFFF)
+    draw.text(label, left, top, downed and red or 0xFFFFFFFF)
     if (actor.maxHp or 0) <= 0 then return end
     local hp = downed and 0 or math.max(0, math.min(1, (actor.hp or 0) / actor.maxHp))
     local barY = top + math.ceil(ok and size and size.y or 16) + 3
@@ -316,7 +381,13 @@ local function frame()
     end
     if status.state == "Active" and os.clock() - sampledAt < 4 then
         if status.inGame then
-            for _, actor in ipairs(status.remoteActors or {}) do pcall(nameplate, actor) end
+            for _, actor in ipairs(status.remoteActors or {}) do
+                local ok, err = pcall(nameplate, actor)
+                if not ok and not nameplateErrorLogged then
+                    nameplateErrorLogged = true
+                    logDiag("[DD2 Co-op] Nameplate error: " .. tostring(err))
+                end
+            end
         end
         pcall(dialogue)
     end

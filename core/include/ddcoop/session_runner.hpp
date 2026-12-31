@@ -35,7 +35,7 @@ struct SessionRunnerConfig {
     bool hostSpeaksIn3P{false};
     QuestSyncPolicy questPolicy{QuestSyncPolicy::MatchingForwardSafe};
     SessionConfig sessionCfg{};
-    uint32_t snapshotRateHz{20};
+    uint32_t snapshotRateHz{30};
     uint32_t simTickRateHz{30};
     std::function<uint64_t()> tokenGenerator;
 };
@@ -91,6 +91,12 @@ public:
 
     bool start(uint64_t nowMs, bool backupVerified, const CanonicalPartySnapshot& canonicalBaseline);
     void tick(uint64_t nowMs);
+    // Advance session with a sub-millisecond monotonic clock (e.g. QPC / steady_clock in ms)
+    // in the same millisecond epoch passed to start().
+    void tickHighRes(double nowMs);
+    // Supply a sub-millisecond monotonic render clock (any origin) to drive smooth 60+ FPS
+    // interpolation and snapshot cadence when callers still invoke tick(uint64_t nowMs).
+    void setRenderClockMs(double nowMs) noexcept;
     void stop(uint64_t nowMs);
     bool isRunning() const noexcept;
     SessionRunnerStatus status() const;
@@ -115,7 +121,10 @@ public:
     bool upsertHostEnemy(const EnemySnapshotMsg& snap);
     std::optional<float> hostEnemyHp(NetId id) const noexcept;
     SimTick currentSimTick() const noexcept { return simTick_; }
+    double currentFractionalTick() const noexcept { return fractionalTick_; }
     SimTick clockTickOffset() const noexcept { return tickOffset_; }
+    double clockOffsetTicks() const noexcept { return clockOffsetTicks_; }
+    double clockOffsetTargetTicks() const noexcept { return clockOffsetTargetTicks_; }
     uint32_t smoothedRttMs() const noexcept { return static_cast<uint32_t>(rttEmaMs_ + 0.5); }
     bool notifyLocalSaveBegin(const PartySaveView& view, std::string& error);
     bool notifyLocalSaveEnd(bool writeSucceeded);
@@ -147,7 +156,10 @@ private:
     bool dispatch(PeerId peer, std::span<const std::byte> payload, Channel channel, uint16_t innerType = 0);
     void driveReseat();
     void reconcile();
-    void streamActors(uint64_t elapsedMs);
+    void tickInternal(uint64_t nowMs, double elapsedMsDouble);
+    void updateClockState() noexcept;
+    void slewClockOffset(double dtMs) noexcept;
+    void streamActors(double elapsedMs);
     bool grantVoice(const VoiceIntentMsg& intent, uint32_t nonce);
     void playVoice(const VoiceGrantMsg& grant);
     bool applyHit(const HitIntentMsg& intent, uint32_t nonce);
@@ -213,8 +225,23 @@ private:
     uint64_t lastEnemyFrame_{0};
     SimTick tickOffset_{0};
     SimTick simTick_{0};
+    double startHighResMs_{0.0};
+    double nowHighResMs_{0.0};
+    double lastElapsedHighResMs_{0.0};
+    double lastPingHighResMs_{0.0};
+    double renderClockOriginMs_{0.0};
+    double renderClockNowMs_{0.0};
+    double baseTicks_{0.0};
+    double fractionalTick_{0.0};
+    double clockOffsetTicks_{0.0};
+    double clockOffsetTargetTicks_{0.0};
     double rttEmaMs_{0.0};
     bool hasRttSample_{false};
+    bool highResClockActive_{false};
+    bool hasLastElapsedHighRes_{false};
+    bool hasHighResPing_{false};
+    bool hasRenderClock_{false};
+    bool renderClockUpdated_{false};
 };
 
 } // namespace ddcoop

@@ -88,8 +88,6 @@ private:
     std::uint64_t nextCombatTickMs_{}, nextAutoVoiceMs_{}, nextWorldMs_{};
     std::uint64_t tickCount_{}, totalTickUs_{}, maxTickUs_{}, slowTicksOver5ms_{};
     std::uint64_t nextActionMs_{}, nextClimbMs_{};
-    ddcoop::SimTick lastEnemySimTick_{};
-    std::uint64_t lastEnemySimTickMs_{};
     std::uint32_t lastLocalMotionId_{};
     bool pendingAction_{}, climbingActive_{};
     ddcoop::NetId lastClimbTarget_{};

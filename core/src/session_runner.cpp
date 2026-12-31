@@ -9,8 +9,10 @@ namespace {
 
 constexpr PlayerId kHost = 1;
 
-uint64_t frameAt(uint64_t elapsedMs, uint32_t rate) {
-    return (elapsedMs / 1000) * rate + (elapsedMs % 1000) * rate / 1000;
+uint64_t frameAtDouble(double elapsedMs, uint32_t rate) noexcept {
+    if (elapsedMs <= 0.0 || rate == 0u || !std::isfinite(elapsedMs)) return 0ULL;
+    const double frames = (elapsedMs * static_cast<double>(rate)) / 1000.0;
+    return static_cast<uint64_t>(std::floor(frames + 1e-9));
 }
 
 template<class T>
@@ -99,9 +101,22 @@ bool CoopSessionRunner::start(uint64_t nowMs, bool backupVerified, const Canonic
     nowMs_ = startMs_ = lastPingMs_ = nowMs;
     lastPongClientTimeMs_ = 0;
     simTick_ = tickOffset_ = 0;
+    startHighResMs_ = nowHighResMs_ = static_cast<double>(nowMs);
+    lastElapsedHighResMs_ = 0.0;
+    lastPingHighResMs_ = 0.0;
+    renderClockOriginMs_ = 0.0;
+    renderClockNowMs_ = 0.0;
+    baseTicks_ = 0.0;
+    fractionalTick_ = 0.0;
+    clockOffsetTicks_ = 0.0;
+    clockOffsetTargetTicks_ = 0.0;
     rttEmaMs_ = 0.0;
     hasRttSample_ = false;
-    lastPongClientTimeMs_ = 0;
+    highResClockActive_ = false;
+    hasLastElapsedHighRes_ = false;
+    hasHighResPing_ = false;
+    hasRenderClock_ = false;
+    renderClockUpdated_ = false;
     lastSnapshotFrame_ = lastEnemyFrame_ = 0;
     const uint64_t dupSeed = generateReconnectToken(
         startMs_ ^ transport_.localPeerId() ^ (static_cast<uint64_t>(connectionNonce_) << 32));
@@ -205,6 +220,21 @@ void CoopSessionRunner::restore() {
     rttEmaMs_ = 0.0;
     hasRttSample_ = false;
     lastPongClientTimeMs_ = 0;
+    simTick_ = tickOffset_ = 0;
+    startHighResMs_ = nowHighResMs_ = 0.0;
+    lastElapsedHighResMs_ = 0.0;
+    lastPingHighResMs_ = 0.0;
+    renderClockOriginMs_ = 0.0;
+    renderClockNowMs_ = 0.0;
+    baseTicks_ = 0.0;
+    fractionalTick_ = 0.0;
+    clockOffsetTicks_ = 0.0;
+    clockOffsetTargetTicks_ = 0.0;
+    highResClockActive_ = false;
+    hasLastElapsedHighRes_ = false;
+    hasHighResPing_ = false;
+    hasRenderClock_ = false;
+    renderClockUpdated_ = false;
     nextPlayerId_ = 2;
     nextAttack_ = nextUtterance_ = 1;
     nextLocalDupEventId_ = 1;
@@ -544,8 +574,12 @@ bool CoopSessionRunner::dispatch(PeerId peer, std::span<const std::byte> payload
         channels_.at(peer).setSessionContext(msg.sessionId, msg.epoch);
         if (progression_.sessionSeed() != msg.sessionSeed) questStages_.clear();
         progression_.resetIfSeedChanged(msg.sessionSeed);
-        tickOffset_ = msg.serverTick - simTick_;
-        simTick_ = msg.serverTick;
+        const double baseWhole = std::floor(baseTicks_ + 1e-9);
+        const int32_t initialOffset = static_cast<int32_t>(
+            static_cast<uint32_t>(msg.serverTick) - static_cast<uint32_t>(static_cast<int64_t>(baseWhole)));
+        clockOffsetTicks_ = static_cast<double>(initialOffset);
+        clockOffsetTargetTicks_ = clockOffsetTicks_;
+        updateClockState();
         registerLocalProfiles();
         sendProfiles(peer);
         session_.onProfilesExchanged();
@@ -639,31 +673,38 @@ bool CoopSessionRunner::dispatch(PeerId peer, std::span<const std::byte> payload
         constexpr uint64_t kMaxValidRttMs = 5000;
         constexpr double kClockEmaAlpha = 0.25;
         constexpr double kMaxStepTicks = 15.0;
+        constexpr double kClockDeadbandTicks = 1.0;
         if (!cfg_.isHost && msg.clientTimeMs > 0 && msg.clientTimeMs == lastPingMs_ &&
             msg.clientTimeMs > lastPongClientTimeMs_ && nowMs_ >= msg.clientTimeMs && cfg_.simTickRateHz > 0) {
             lastPongClientTimeMs_ = msg.clientTimeMs;
             const uint64_t rttMs = nowMs_ - msg.clientTimeMs;
             if (rttMs < kMaxValidRttMs) {
+                const double rttSampleMs =
+                    (hasHighResPing_ && nowHighResMs_ >= lastPingHighResMs_)
+                        ? (nowHighResMs_ - lastPingHighResMs_)
+                        : static_cast<double>(rttMs);
                 if (!hasRttSample_) {
-                    rttEmaMs_ = static_cast<double>(rttMs);
+                    rttEmaMs_ = rttSampleMs;
                     hasRttSample_ = true;
                 } else {
-                    rttEmaMs_ = (1.0 - kClockEmaAlpha) * rttEmaMs_ + kClockEmaAlpha * static_cast<double>(rttMs);
+                    rttEmaMs_ = (1.0 - kClockEmaAlpha) * rttEmaMs_ + kClockEmaAlpha * rttSampleMs;
                 }
                 const double halfRttTicks =
-                    (static_cast<double>(rttMs) * 0.5 * static_cast<double>(cfg_.simTickRateHz)) / 1000.0;
-                const int32_t rawDiff = static_cast<int32_t>(static_cast<uint32_t>(msg.serverTick - simTick_));
-                const double errorTicks = static_cast<double>(rawDiff) + halfRttTicks;
-                if (std::isfinite(errorTicks)) {
+                    (rttSampleMs * 0.5 * static_cast<double>(cfg_.simTickRateHz)) / 1000.0;
+                const double currentTick = fractionalTick_;
+                const double currentFloor = std::floor(currentTick + 1e-9);
+                const int32_t wholeDiff = static_cast<int32_t>(
+                    static_cast<uint32_t>(msg.serverTick) -
+                    static_cast<uint32_t>(static_cast<int64_t>(currentFloor)));
+                const double fracGuest = currentTick - currentFloor;
+                const double errorTicks = static_cast<double>(wholeDiff) - fracGuest + halfRttTicks;
+                if (std::isfinite(errorTicks) && std::abs(errorTicks) > kClockDeadbandTicks) {
                     const double step = std::clamp(kClockEmaAlpha * errorTicks, -kMaxStepTicks, kMaxStepTicks);
-                    int32_t delta = static_cast<int32_t>(std::lround(step));
-                    if (delta < 0 && static_cast<uint32_t>(-delta) > simTick_) {
-                        delta = -static_cast<int32_t>(simTick_);
+                    double nextTarget = clockOffsetTicks_ + step;
+                    if (baseTicks_ + nextTarget < 0.0) {
+                        nextTarget = -baseTicks_;
                     }
-                    if (delta != 0) {
-                        tickOffset_ = static_cast<SimTick>(static_cast<uint32_t>(tickOffset_) + static_cast<uint32_t>(delta));
-                        simTick_ = static_cast<SimTick>(static_cast<uint32_t>(simTick_) + static_cast<uint32_t>(delta));
-                    }
+                    clockOffsetTargetTicks_ = nextTarget;
                 }
             }
         }
@@ -893,8 +934,8 @@ void CoopSessionRunner::reconcile() {
     }
 }
 
-void CoopSessionRunner::streamActors(uint64_t elapsedMs) {
-    const auto frame = frameAt(elapsedMs, cfg_.snapshotRateHz);
+void CoopSessionRunner::streamActors(double elapsedMs) {
+    const auto frame = frameAtDouble(elapsedMs, cfg_.snapshotRateHz);
     if (!channels_.empty() && frame != lastSnapshotFrame_) {
         lastSnapshotFrame_ = frame;
         for (const auto& binding : session_.localSlots().bindings) {
@@ -911,7 +952,7 @@ void CoopSessionRunner::streamActors(uint64_t elapsedMs) {
                       Channel::State);
         }
     }
-    const auto enemyFrame = frameAt(elapsedMs, 10);
+    const auto enemyFrame = frameAtDouble(elapsedMs, 10);
     if (cfg_.isHost && !channels_.empty() && enemyFrame != lastEnemyFrame_) {
         lastEnemyFrame_ = enemyFrame;
         std::vector<EnemySnapshotMsg> batch;
@@ -925,10 +966,9 @@ void CoopSessionRunner::streamActors(uint64_t elapsedMs) {
             }
         }
     }
-    const double renderTick = static_cast<double>(simTick_) +
-                              static_cast<double>((elapsedMs % 1000) * cfg_.simTickRateHz % 1000) / 1000.0;
+    const double renderTick = fractionalTick_;
     for (const auto& [id, puppet] : puppets_) {
-        auto pose = puppet.buffer.sample(renderTick);
+        auto pose = puppet.buffer.sampleFractional(renderTick);
         if (!pose.valid) continue;
         if (puppet.action && puppet.action->startTick <= simTick_) pose.activeActionId = puppet.action->actionId;
         adapter_.applyState(puppet.handle, {pose.position, pose.velocity, pose.rotation, pose.locomotionState,
@@ -937,11 +977,97 @@ void CoopSessionRunner::streamActors(uint64_t elapsedMs) {
     }
 }
 
+void CoopSessionRunner::updateClockState() noexcept {
+    double ft = baseTicks_ + clockOffsetTicks_;
+    if (!std::isfinite(ft) || ft < 0.0) ft = 0.0;
+    fractionalTick_ = ft;
+    simTick_ = static_cast<SimTick>(std::floor(fractionalTick_ + 1e-9));
+    tickOffset_ = static_cast<SimTick>(static_cast<int64_t>(std::llround(clockOffsetTicks_)));
+}
+
+void CoopSessionRunner::slewClockOffset(double dtMs) noexcept {
+    if (cfg_.isHost || dtMs <= 0.0 || cfg_.simTickRateHz == 0u) return;
+    const double diff = clockOffsetTargetTicks_ - clockOffsetTicks_;
+    if (std::abs(diff) <= 1e-9) {
+        clockOffsetTicks_ = clockOffsetTargetTicks_;
+        updateClockState();
+        return;
+    }
+    // Gently slew at most 0.15 ticks per sim tick (0.075 ticks per 60 FPS frame,
+    // hard-capped at 0.10 ticks per tick() call) so guests never snap visibly on Pong.
+    constexpr double kClockSlewPerSimTick = 0.15;
+    constexpr double kMaxClockSlewPerCall = 0.10;
+    const double dtSimTicks = (dtMs * static_cast<double>(cfg_.simTickRateHz)) / 1000.0;
+    const double maxStep = std::min(dtSimTicks * kClockSlewPerSimTick, kMaxClockSlewPerCall);
+    if (maxStep <= 0.0) return;
+    if (std::abs(diff) <= maxStep) {
+        clockOffsetTicks_ = clockOffsetTargetTicks_;
+    } else {
+        clockOffsetTicks_ += (diff > 0.0 ? maxStep : -maxStep);
+    }
+    if (baseTicks_ + clockOffsetTicks_ < 0.0) {
+        clockOffsetTicks_ = -baseTicks_;
+    }
+    updateClockState();
+}
+
+void CoopSessionRunner::setRenderClockMs(double nowMs) noexcept {
+    if (!std::isfinite(nowMs) || nowMs < 0.0) return;
+    if (!hasRenderClock_) {
+        const double currentElapsed = highResClockActive_
+            ? std::max(0.0, nowHighResMs_ - startHighResMs_)
+            : static_cast<double>(nowMs_ >= startMs_ ? nowMs_ - startMs_ : 0ULL);
+        renderClockOriginMs_ = nowMs - currentElapsed;
+        hasRenderClock_ = true;
+    }
+    if (!renderClockUpdated_ || nowMs >= renderClockNowMs_) {
+        renderClockNowMs_ = nowMs;
+        renderClockUpdated_ = true;
+    }
+}
+
+void CoopSessionRunner::tickHighRes(double nowMs) {
+    if (!isRunning()) return;
+    if (!std::isfinite(nowMs) || nowMs < 0.0) {
+        tick(nowMs_);
+        return;
+    }
+    highResClockActive_ = true;
+    if (nowMs < nowHighResMs_) {
+        nowMs = nowHighResMs_;
+    }
+    nowHighResMs_ = nowMs;
+    const uint64_t integerNowMs = static_cast<uint64_t>(std::floor(nowMs));
+    const double elapsedMsDouble = std::max(0.0, nowMs - startHighResMs_);
+    tickInternal(integerNowMs, elapsedMsDouble);
+}
+
 void CoopSessionRunner::tick(uint64_t nowMs) {
     if (!isRunning()) return;
+    double elapsedMsDouble = 0.0;
+    if (hasRenderClock_) {
+        elapsedMsDouble = std::max(0.0, renderClockNowMs_ - renderClockOriginMs_);
+    } else {
+        elapsedMsDouble = static_cast<double>(nowMs >= startMs_ ? nowMs - startMs_ : 0ULL);
+    }
+    nowHighResMs_ = startHighResMs_ + elapsedMsDouble;
+    tickInternal(nowMs, elapsedMsDouble);
+}
+
+void CoopSessionRunner::tickInternal(uint64_t nowMs, double elapsedMsDouble) {
+    if (!isRunning()) return;
     nowMs_ = nowMs;
-    const auto elapsedMs = nowMs >= startMs_ ? nowMs - startMs_ : 0;
-    simTick_ = tickOffset_ + static_cast<SimTick>(frameAt(elapsedMs, cfg_.simTickRateHz));
+    if (elapsedMsDouble < 0.0 || !std::isfinite(elapsedMsDouble)) {
+        elapsedMsDouble = 0.0;
+    }
+    const double dtMs = hasLastElapsedHighRes_
+                            ? std::max(0.0, elapsedMsDouble - lastElapsedHighResMs_)
+                            : 0.0;
+    lastElapsedHighResMs_ = elapsedMsDouble;
+    hasLastElapsedHighRes_ = true;
+
+    baseTicks_ = (elapsedMsDouble * static_cast<double>(cfg_.simTickRateHz)) / 1000.0;
+    updateClockState();
     voice_.tick(simTick_);
 
     std::array<Datagram, 64> datagrams{};
@@ -956,6 +1082,8 @@ void CoopSessionRunner::tick(uint64_t nowMs) {
         }
         remaining = remaining.subspan(count);
     }
+
+    slewClockOffset(dtMs);
 
     const auto result = session_.tickDetailed(nowMs);
     for (PlayerId id : result.idledOut) disconnect(ingress_.peerForPlayer(id), false);
@@ -989,6 +1117,8 @@ void CoopSessionRunner::tick(uint64_t nowMs) {
     // Ingress permits guest Ping and host Pong. Both refresh the remote idle deadline.
     if (!cfg_.isHost && session_.sessionId() && nowMs >= lastPingMs_ && nowMs - lastPingMs_ >= 2000) {
         lastPingMs_ = nowMs;
+        lastPingHighResMs_ = nowHighResMs_;
+        hasHighResPing_ = true;
         send(cfg_.hostPeerId, PingMsg{simTick_, nowMs});
     }
     for (auto it = channels_.begin(); it != channels_.end();) {
@@ -1017,7 +1147,7 @@ void CoopSessionRunner::tick(uint64_t nowMs) {
                 return true;
             });
         }
-        streamActors(elapsedMs);
+        streamActors(elapsedMsDouble);
     }
 }
 

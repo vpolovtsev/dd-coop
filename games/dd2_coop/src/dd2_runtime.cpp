@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <format>
 #include <fstream>
 #include <iomanip>
@@ -297,7 +298,6 @@ void Dd2CoopRuntime::startRunner(bool host, uint16_t port, PlayerId playerId, bo
     const auto rentals = sdk::readCanonicalPartyIds();
     if (!rentals && world) return recordError("Cannot read canonical DD2 party");
     SessionRunnerConfig config;
-    simTickRateHz_ = config.simTickRateHz;
     config.isHost = host;
     config.build = adapter_.build();
     config.requestedPlayerId = playerId;
@@ -367,8 +367,7 @@ void Dd2CoopRuntime::startRunner(bool host, uint16_t port, PlayerId playerId, bo
                         enabled_, synthetic_, backupCurrent(), host, transport_ ? transport_->boundPort() : 0,
                         baseline_.canonicalRentedPawnIds.size()));
     adapter_.setHost(host);
-    runnerStartMs_ = GetTickCount64();
-    if (!runner_->start(runnerStartMs_, backupCurrent() || synthetic_, baseline_) ||
+    if (!runner_->start(GetTickCount64(), backupCurrent() || synthetic_, baseline_) ||
         !saveGate_.setRuntime(this)) {
         recordError("Session start failed");
         stop();
@@ -1078,6 +1077,9 @@ void Dd2CoopRuntime::onFrame(bool refresh) {
             const bool host = runner_->status().isHost;
             if (!host) updateCombat(now);
             const auto tickMs = GetTickCount64();
+            const double highResMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            runner_->setRenderClockMs(highResMs);
             runner_->tick(tickMs);
             if (activeHostPort_ && runner_->reconnectToken()) {
                 savedTokens_[activeHostPort_] = runner_->reconnectToken();
@@ -1088,9 +1090,7 @@ void Dd2CoopRuntime::onFrame(bool refresh) {
             if (!runner_->isRunning()) stop();
             else if (!saving()) {
                 if (!host && !synthetic_ && runner_->status().state == SessionState::Active) {
-                    // currentSimTick already includes the host clock correction. Match streamActors' fraction.
-                    const auto fraction = static_cast<double>((tickMs - runnerStartMs_) % 1000 * simTickRateHz_ % 1000) / 1000.0;
-                    adapter_.updateGuestEnemies(static_cast<double>(runner_->currentSimTick()) + fraction);
+                    adapter_.updateGuestEnemies(runner_->currentFractionalTick());
                 }
                 updateGameplay(now);
                 updateVoice(now);
@@ -1216,6 +1216,14 @@ void Dd2CoopRuntime::writeStatus(bool testGates) {
         << ",\"mainPawnParkedLive\":" << adapter_.mainPawnParkedLive()
         << ",\"liveTransformWrites\":" << adapter_.liveTransformWrites()
         << ",\"liveMotionWrites\":" << adapter_.liveMotionWrites()
+        << ",\"motionFsmState\":\"" << adapter_.motionFsmState() << '"'
+        << ",\"bankChecks\":" << adapter_.motionStats().bankChecks
+        << ",\"bankHits\":" << adapter_.motionStats().bankHits
+        << ",\"bankHitRate\":" << adapter_.motionStats().bankHitRate()
+        << ",\"poseJitterCm\":" << adapter_.poseJitterCm()
+        << ",\"motionHardSeeks\":" << adapter_.motionStats().motionHardSeeks
+        << ",\"fallbackFlips\":" << adapter_.fallbackFlips()
+        << ",\"visualSwapActive\":" << adapter_.visualSwapActive()
         << ",\"safeWarpCount\":" << sdk::safeWarpCount()
         << ",\"vetoedSaves\":" << saveGate_.vetoedSaves()
         << ",\"canonicalRentalsCount\":" << rentals->size()

@@ -3554,7 +3554,7 @@ TEST_CASE("Suite 36 - Core P0 Netcode Fixes: Enemy Death, Host Delta Damage, Ene
         // with a realistic 40 ms RTT between Ping send and Pong receive.
         uint64_t guestNow = net.nowMs;
         uint64_t hostNow = net.nowMs + 2000;
-        const SimTick initialOffset = guest.clockTickOffset();
+        const double initialOffset = guest.clockOffsetTicks();
 
         // Advance guest 2100 ms so it sends a Ping, host ticks at hostNow and replies Pong,
         // guest receives Pong 40 ms later (valid RTT = 40 ms < 5000 ms).
@@ -3566,17 +3566,23 @@ TEST_CASE("Suite 36 - Core P0 Netcode Fixes: Enemy Death, Host Delta Damage, Ene
         hostNow += 40;
         guest.tick(guestNow); // Receives Pong with RTT = 40 ms
 
-        const int32_t firstDelta = static_cast<int32_t>(guest.clockTickOffset() - initialOffset);
-        CHECK(firstDelta > 0);
-        CHECK(firstDelta <= 15); // Gentle bounded EMA step, NOT a 60-tick snap jump!
+        // Target EMA step is bounded <= 15 ticks; slewed offset advances gently (never jumps >= 1 tick).
+        const double firstTargetDelta = guest.clockOffsetTargetTicks() - initialOffset;
+        const double firstSlewedDelta = guest.clockOffsetTicks() - initialOffset;
+        CHECK(firstTargetDelta > 0.0);
+        CHECK(firstTargetDelta <= 15.0);
+        CHECK(firstSlewedDelta > 0.0);
+        CHECK(firstSlewedDelta <= 0.10 + 1e-6);
         CHECK_EQ(guest.smoothedRttMs(), 40u);
 
-        // Exchange several more Pongs -> guest clock converges smoothly toward host clock
-        for (int round = 0; round < 8; ++round) {
-            guestNow += 2000;
-            hostNow += 2000;
-            guest.tick(guestNow);
-            host.tick(hostNow);
+        // Exchange Pongs while pumping at 50 Hz (20 ms steps) -> guest clock slews smoothly toward host clock
+        for (int round = 0; round < 11; ++round) {
+            for (int step = 0; step < 100; ++step) {
+                guestNow += 20;
+                hostNow += 20;
+                guest.tick(guestNow);
+                host.tick(hostNow);
+            }
             guestNow += 40;
             hostNow += 40;
             guest.tick(guestNow);
@@ -3584,8 +3590,15 @@ TEST_CASE("Suite 36 - Core P0 Netcode Fixes: Enemy Death, Host Delta Damage, Ene
         const int32_t residual = static_cast<int32_t>(host.currentSimTick() - guest.currentSimTick());
         CHECK(std::abs(residual) <= 4);
 
-        // Stale Pong with RTT >= 5000 ms must be ignored completely (no jump in tickOffset_)
+        // Let any remaining sub-tick slew finish before verifying stale Pong is ignored completely.
+        for (int step = 0; step < 30; ++step) {
+            guestNow += 20;
+            hostNow += 20;
+            guest.tick(guestNow);
+            host.tick(hostNow);
+        }
         const SimTick offsetBeforeStale = guest.clockTickOffset();
+        const double targetBeforeStale = guest.clockOffsetTargetTicks();
         guestNow += 2000;
         hostNow += 4000; // Extra +2000 ms drift on host
         guest.tick(guestNow); // Sends Ping at guestNow
@@ -3593,9 +3606,10 @@ TEST_CASE("Suite 36 - Core P0 Netcode Fixes: Enemy Death, Host Delta Damage, Ene
         guestNow += 6000;     // Guest receives Pong 6000 ms later -> RTT = 6000 >= 5000 ms!
         guest.tick(guestNow);
         CHECK_EQ(guest.clockTickOffset(), offsetBeforeStale);
+        CHECK_NEAR(guest.clockOffsetTargetTicks(), targetBeforeStale, 1e-6);
 
         // Negative drift (guest clock ahead of host clock) adjusts downward gently without underflow
-        const SimTick offsetBeforeNeg = guest.clockTickOffset();
+        const double offsetBeforeNeg = guest.clockOffsetTicks();
         guestNow += 3000; // Guest advances 3000 ms while host only advances 1000 ms -> guest ahead by ~60 ticks
         hostNow += 1000;
         guest.tick(guestNow);
@@ -3603,9 +3617,12 @@ TEST_CASE("Suite 36 - Core P0 Netcode Fixes: Enemy Death, Host Delta Damage, Ene
         guestNow += 40;
         hostNow += 40;
         guest.tick(guestNow);
-        const int32_t negDelta = static_cast<int32_t>(guest.clockTickOffset() - offsetBeforeNeg);
-        CHECK(negDelta < 0);
-        CHECK(negDelta >= -15);
+        const double negTargetDelta = guest.clockOffsetTargetTicks() - offsetBeforeNeg;
+        const double negSlewedDelta = guest.clockOffsetTicks() - offsetBeforeNeg;
+        CHECK(negTargetDelta < 0.0);
+        CHECK(negTargetDelta >= -15.0);
+        CHECK(negSlewedDelta < 0.0);
+        CHECK(negSlewedDelta >= -0.10 - 1e-6);
         CHECK(guest.currentSimTick() < 0x80000000u); // No uint32 underflow
 
         guest.stop(guestNow);
@@ -3756,5 +3773,343 @@ TEST_CASE("Suite 36 - Core P0 Netcode Fixes: Enemy Death, Host Delta Damage, Ene
         }));
         host.stop(net.nowMs);
         p2.stop(net.nowMs);
+    }
+}
+
+TEST_CASE("Suite 37 - Stage 0 Offline Smoothness: 30Hz Snapshots, High-Res 60FPS Interp, Clamped Extrap & Slewed Pong") {
+    // 0. Default snapshotRateHz is aligned 1:1 with 30 Hz simTickRateHz
+    {
+        SessionRunnerConfig defaults{};
+        CHECK_EQ(defaults.simTickRateHz, 30u);
+        CHECK_EQ(defaults.snapshotRateHz, 30u);
+    }
+
+    // 1. Constant-speed walk sampled at 30 Hz and rendered at 60 FPS (16.6667 ms steps)
+    //    via both tickHighRes(double) and setRenderClockMs(double) + quantized GetTickCount64 tick().
+    //    Replay speed must stay within +/-5% on EVERY steady-state frame.
+    {
+        class SmoothWalkAdapter final : public IGameAdapter {
+        public:
+            explicit SmoothWalkAdapter(GameBuildId b) : build_(b) {}
+            GameBuildId build() const override { return build_; }
+            bool isBuildVerified() const override { return true; }
+            bool atSafePoint() const override { return true; }
+            ActorHandle spawnPuppet(const CharacterProfileMsg&, LocalEngineSlot) override {
+                const ActorHandle h = nextHandle_++;
+                lastApplied_[h] = {};
+                return h;
+            }
+            void despawnPuppet(ActorHandle h) override { lastApplied_.erase(h); }
+            void applyState(ActorHandle h, const ActorStateSample& state) override {
+                lastApplied_[h] = state;
+                appliedXHistory_.push_back(state.position.x);
+            }
+            ActorStateSample sampleLocal(NetId id) override {
+                ActorStateSample s{};
+                s.position = localPos_;
+                s.velocity = localVel_;
+                s.rotation = Quat{0.0f, 0.0f, 0.0f, 1.0f};
+                s.locomotionState = 2u;
+                s.hp = 1000.0f;
+                s.maxHp = 1000.0f;
+                s.stamina = 500.0f;
+                s.maxStamina = 500.0f;
+                s.flags = (id.kind == ActorKind::Arisen) ? 1u : 0u;
+                return s;
+            }
+            bool parkMainPawn(bool) override { return true; }
+            bool playVoice(ActorHandle, const VoiceGrantMsg&) override { return true; }
+            bool applyLocalRewards(const LocalRewardGrant&) override { return true; }
+            bool spawnInstancedLoot(const InstancedLootRoll&) override { return true; }
+            bool applyQuestAdvance(const QuestSyncEventMsg&) override { return true; }
+            bool setSaveMode(SaveMode) override { return true; }
+            bool setRiftUploadsBlocked(bool) override { return true; }
+
+            GameBuildId build_;
+            ActorHandle nextHandle_{50};
+            Vec3 localPos_{0.0f, 0.0f, 0.0f};
+            Vec3 localVel_{0.0f, 0.0f, 0.0f};
+            std::map<ActorHandle, ActorStateSample> lastApplied_;
+            std::vector<float> appliedXHistory_;
+        };
+
+        class DroppableTransport final : public ITransport {
+        public:
+            explicit DroppableTransport(ITransport& inner) : inner_(inner) {}
+            bool send(PeerId peer, std::span<const std::byte> datagram) override {
+                if (dropStatePackets) {
+                    PacketHeader hdr{};
+                    BinaryReader r(datagram);
+                    if (decodeHeader(r, hdr) && hdr.channel == Channel::State) {
+                        ++droppedStatePackets;
+                        return true;
+                    }
+                }
+                return inner_.send(peer, datagram);
+            }
+            size_t poll(std::span<Datagram> out) override { return inner_.poll(out); }
+            void accept(PeerId peer) override { inner_.accept(peer); }
+            void close(PeerId peer) override { inner_.close(peer); }
+            LinkStats stats(PeerId peer) const override { return inner_.stats(peer); }
+            PeerId localPeerId() const override { return inner_.localPeerId(); }
+
+            bool dropStatePackets{false};
+            uint64_t droppedStatePackets{0};
+
+        private:
+            ITransport& inner_;
+        };
+
+        LoopbackPipeNetwork net;
+        LoopbackPipeNetwork::Endpoint epHostRaw(net, 0x3701ULL);
+        LoopbackPipeNetwork::Endpoint epGuest(net, 0x3702ULL);
+        DroppableTransport epHost(epHostRaw);
+        const GameBuildId build{GameId::DD2, {}, 2u};
+        SmoothWalkAdapter hostAd(build), guestAd(build);
+
+        SessionRunnerConfig hCfg{};
+        hCfg.isHost = true;
+        hCfg.build = build;
+        hCfg.playerName = "Host";
+        hCfg.pawnName = "HP";
+        hCfg.connectionNonce = 701;
+        SessionRunnerConfig gCfg = hCfg;
+        gCfg.isHost = false;
+        gCfg.hostPeerId = 0x3701ULL;
+        gCfg.requestedPlayerId = 2;
+        gCfg.playerName = "Guest";
+        gCfg.pawnName = "GP";
+        gCfg.connectionNonce = 702;
+
+        CoopSessionRunner host(epHost, hostAd, hCfg);
+        CoopSessionRunner guest(epGuest, guestAd, gCfg);
+        CanonicalPartySnapshot base{};
+        REQUIRE(host.start(net.nowMs, true, base));
+        REQUIRE(guest.start(net.nowMs, true, base));
+        REQUIRE(pumpUntil(net, 20, 4000, {&host, &guest}, [&] {
+            return host.status().activeHumanCount == 2 && guest.status().activeHumanCount == 2 &&
+                   host.status().state == SessionState::Active && guest.status().state == SessionState::Active &&
+                   guest.status().spawnedPuppets >= 1u;
+        }));
+
+        constexpr float kWalkSpeed = 6.0f; // meters per second along +X
+        constexpr double kFrameMs = 16.6667;
+        constexpr double kDtSec = kFrameMs / 1000.0;
+
+        double simNowMs = static_cast<double>(net.nowMs);
+        const double walkOriginMs = simNowMs;
+        hostAd.localVel_ = Vec3{kWalkSpeed, 0.0f, 0.0f};
+        guestAd.appliedXHistory_.clear();
+
+        // Phase A: 240 frames (4.0 s, crossing Ping/Pong) driven by tickHighRes(double)
+        for (int frame = 0; frame < 240; ++frame) {
+            simNowMs += kFrameMs;
+            hostAd.localPos_.x = kWalkSpeed * static_cast<float>((simNowMs - walkOriginMs) / 1000.0);
+            host.tickHighRes(simNowMs);
+            guest.tickHighRes(simNowMs);
+        }
+
+        REQUIRE(guestAd.appliedXHistory_.size() >= 220u);
+        // Skip initial 15 frames while the 3-tick interpolation buffer primes; check every steady-state frame.
+        for (size_t i = 16; i < guestAd.appliedXHistory_.size(); ++i) {
+            const float dx = guestAd.appliedXHistory_[i] - guestAd.appliedXHistory_[i - 1];
+            const float speed = dx / static_cast<float>(kDtSec);
+            CHECK(speed >= kWalkSpeed * 0.95f);
+            CHECK(speed <= kWalkSpeed * 1.05f);
+        }
+
+        // Phase B: 120 frames driven by setRenderClockMs(qpcMs) + quantized 15.625 ms GetTickCount64 tick()
+        const size_t phaseBStart = guestAd.appliedXHistory_.size();
+        const double qpcOriginOffset = 88000.123; // Deliberately distinct clock origin from startMs_
+        // Anchor render clock at current simNowMs before advancing frames
+        host.setRenderClockMs(simNowMs + qpcOriginOffset);
+        guest.setRenderClockMs(simNowMs + qpcOriginOffset);
+        for (int frame = 0; frame < 120; ++frame) {
+            simNowMs += kFrameMs;
+            hostAd.localPos_.x = kWalkSpeed * static_cast<float>((simNowMs - walkOriginMs) / 1000.0);
+            const uint64_t quantizedMs = static_cast<uint64_t>(std::floor(simNowMs / 15.625) * 15.625);
+            host.setRenderClockMs(simNowMs + qpcOriginOffset);
+            guest.setRenderClockMs(simNowMs + qpcOriginOffset);
+            host.tick(quantizedMs);
+            guest.tick(quantizedMs);
+        }
+        REQUIRE(guestAd.appliedXHistory_.size() >= phaseBStart + 100u);
+        for (size_t i = phaseBStart + 2; i < guestAd.appliedXHistory_.size(); ++i) {
+            const float dx = guestAd.appliedXHistory_[i] - guestAd.appliedXHistory_[i - 1];
+            const float speed = dx / static_cast<float>(kDtSec);
+            CHECK(speed >= kWalkSpeed * 0.95f);
+            CHECK(speed <= kWalkSpeed * 1.05f);
+        }
+
+        // Phase C: Drop 7 consecutive 30 Hz snapshots (14 frames at 60 FPS), then recover for 60 frames.
+        // Extrapolation must clamp at 4 ticks with ZERO backward position steps!
+        const size_t dropStart = guestAd.appliedXHistory_.size();
+        epHost.dropStatePackets = true;
+        for (int frame = 0; frame < 14; ++frame) {
+            simNowMs += kFrameMs;
+            hostAd.localPos_.x = kWalkSpeed * static_cast<float>((simNowMs - walkOriginMs) / 1000.0);
+            host.tickHighRes(simNowMs);
+            guest.tickHighRes(simNowMs);
+        }
+        CHECK(epHost.droppedStatePackets >= 5u);
+        CHECK(epHost.droppedStatePackets <= 8u);
+        epHost.dropStatePackets = false;
+        for (int frame = 0; frame < 60; ++frame) {
+            simNowMs += kFrameMs;
+            hostAd.localPos_.x = kWalkSpeed * static_cast<float>((simNowMs - walkOriginMs) / 1000.0);
+            host.tickHighRes(simNowMs);
+            guest.tickHighRes(simNowMs);
+        }
+        REQUIRE(guestAd.appliedXHistory_.size() >= dropStart + 70u);
+        for (size_t i = dropStart; i < guestAd.appliedXHistory_.size(); ++i) {
+            CHECK(guestAd.appliedXHistory_[i] >= guestAd.appliedXHistory_[i - 1] - 1e-4f);
+        }
+
+        guest.stop(static_cast<uint64_t>(simNowMs));
+        host.stop(static_cast<uint64_t>(simNowMs));
+    }
+
+    // 2. Direct InterpolationBuffer clamped extrapolation verification across 5..8 dropped snapshots
+    {
+        InterpolationBuffer buf(3u, 16u);
+        for (SimTick t = 10u; t <= 12u; ++t) {
+            ActorSnapshotMsg snap{};
+            snap.tick = t;
+            snap.position = Vec3{static_cast<float>(t) * 0.2f, 0.0f, 0.0f}; // 6.0 m/s at 30 Hz
+            snap.velocity = Vec3{6.0f, 0.0f, 0.0f};
+            snap.rotation = Quat{0.0f, 0.0f, 0.0f, 1.0f};
+            snap.flags = 1u;
+            buf.push(snap);
+        }
+
+        float prevX = -1.0f;
+        for (int step = 0; step <= 20; ++step) {
+            // renderTick 13.0 -> 23.0 => targetTick 10.0 -> 20.0 (up to 8 ticks past newest tick 12)
+            const double renderTick = 13.0 + 0.5 * static_cast<double>(step);
+            const auto pose = buf.sampleFractional(renderTick);
+            REQUIRE(pose.valid);
+            if (prevX >= 0.0f) {
+                CHECK(pose.position.x >= prevX - 1e-5f); // Zero backward snaps!
+            }
+            prevX = pose.position.x;
+        }
+        // At targetTick = 16.0 (over = 4.0) and targetTick = 20.0 (over = 8.0), both clamp at 2.4 + 0.8 = 3.2 m
+        CHECK_NEAR(buf.sampleFractional(19.0).position.x, 3.2f, 1e-4);
+        CHECK_NEAR(buf.sampleFractional(20.0).position.x, 3.2f, 1e-4);
+        CHECK_NEAR(buf.sampleFractional(23.0).position.x, 3.2f, 1e-4);
+
+        // New snapshot arrives after 8 dropped ticks -> resumes forward cleanly with no backward step
+        ActorSnapshotMsg recovery{};
+        recovery.tick = 21u;
+        recovery.position = Vec3{4.2f, 0.0f, 0.0f};
+        recovery.velocity = Vec3{6.0f, 0.0f, 0.0f};
+        recovery.rotation = Quat{0.0f, 0.0f, 0.0f, 1.0f};
+        recovery.flags = 1u;
+        buf.push(recovery);
+        const auto afterRecovery = buf.sampleFractional(23.5); // targetTick = 20.5 -> between 12 and 21
+        REQUIRE(afterRecovery.valid);
+        CHECK(afterRecovery.position.x >= 3.2f - 1e-4f);
+        CHECK_NEAR(afterRecovery.position.x, 4.1f, 1e-4);
+    }
+
+    // 3. Guest Pong offset slews smoothly at 60 FPS without a single >= 1-tick sudden jump
+    {
+        LoopbackPipeNetwork net;
+        LoopbackPipeNetwork::Endpoint epHost(net, 0x3711ULL);
+        LoopbackPipeNetwork::Endpoint epGuest(net, 0x3712ULL);
+        const GameBuildId build{GameId::DD2, {}, 2u};
+        MockGameAdapter hostAd(1, build), guestAd(2, build);
+
+        SessionRunnerConfig hCfg{};
+        hCfg.isHost = true;
+        hCfg.build = build;
+        hCfg.playerName = "Host";
+        hCfg.pawnName = "HP";
+        hCfg.connectionNonce = 711;
+        SessionRunnerConfig gCfg = hCfg;
+        gCfg.isHost = false;
+        gCfg.hostPeerId = 0x3711ULL;
+        gCfg.requestedPlayerId = 2;
+        gCfg.playerName = "Guest";
+        gCfg.pawnName = "GP";
+        gCfg.connectionNonce = 712;
+
+        CoopSessionRunner host(epHost, hostAd, hCfg);
+        CoopSessionRunner guest(epGuest, guestAd, gCfg);
+        CanonicalPartySnapshot base{};
+        REQUIRE(host.start(net.nowMs, true, base));
+        REQUIRE(guest.start(net.nowMs, true, base));
+        REQUIRE(pumpUntil(net, 20, 4000, {&host, &guest}, [&] {
+            return host.status().activeHumanCount == 2 && guest.status().activeHumanCount == 2 &&
+                   host.status().state == SessionState::Active && guest.status().state == SessionState::Active;
+        }));
+
+        constexpr double kFrameMs = 16.6667;
+        double guestNowMs = static_cast<double>(net.nowMs);
+        // Introduce +600 ms (+18 ticks) positive drift on host clock
+        double hostNowMs = guestNowMs + 600.0;
+        double prevOffset = guest.clockOffsetTicks();
+        double prevFracTick = guest.currentFractionalTick();
+        double maxOffsetJump = 0.0;
+
+        // Run 1080 frames (18 seconds, 8-9 Ping/Pong cycles) at 60 FPS
+        for (int frame = 0; frame < 1080; ++frame) {
+            guestNowMs += kFrameMs;
+            hostNowMs += kFrameMs;
+            host.tickHighRes(hostNowMs);
+            guest.tickHighRes(guestNowMs);
+
+            const double curOffset = guest.clockOffsetTicks();
+            const double curFracTick = guest.currentFractionalTick();
+            const double offsetDelta = std::abs(curOffset - prevOffset);
+            const double tickDelta = curFracTick - prevFracTick;
+
+            maxOffsetJump = std::max(maxOffsetJump, offsetDelta);
+            CHECK(offsetDelta < 1.0);
+            CHECK(offsetDelta <= 0.10 + 1e-6);
+            CHECK(tickDelta > 0.0);
+            CHECK(tickDelta < 1.0); // Never a >= 1-tick jump on a single 60 FPS frame!
+
+            prevOffset = curOffset;
+            prevFracTick = curFracTick;
+        }
+        CHECK(maxOffsetJump > 0.0); // Slew actually engaged
+        CHECK(std::abs(host.currentFractionalTick() - guest.currentFractionalTick()) <= 2.5);
+
+        // Now introduce -600 ms negative drift (guest ahead of host by 18 ticks)
+        guestNowMs += 600.0;
+        // Prime one frame so prevFracTick reflects the simulated clock jump on guest's local clock,
+        // then observe smooth backward slewing across 960 frames without any backward tick step.
+        host.tickHighRes(hostNowMs);
+        guest.tickHighRes(guestNowMs);
+        prevOffset = guest.clockOffsetTicks();
+        prevFracTick = guest.currentFractionalTick();
+        bool sawNegativeSlew = false;
+
+        for (int frame = 0; frame < 960; ++frame) {
+            guestNowMs += kFrameMs;
+            hostNowMs += kFrameMs;
+            host.tickHighRes(hostNowMs);
+            guest.tickHighRes(guestNowMs);
+
+            const double curOffset = guest.clockOffsetTicks();
+            const double curFracTick = guest.currentFractionalTick();
+            const double offsetDelta = curOffset - prevOffset;
+            const double tickDelta = curFracTick - prevFracTick;
+
+            if (offsetDelta < -1e-6) sawNegativeSlew = true;
+            CHECK(std::abs(offsetDelta) < 1.0);
+            CHECK(std::abs(offsetDelta) <= 0.10 + 1e-6);
+            CHECK(tickDelta > 0.0); // Strictly monotonic forward even during backward slew!
+            CHECK(tickDelta < 1.0);
+
+            prevOffset = curOffset;
+            prevFracTick = curFracTick;
+        }
+        CHECK(sawNegativeSlew);
+        CHECK(std::abs(host.currentFractionalTick() - guest.currentFractionalTick()) <= 2.5);
+
+        guest.stop(static_cast<uint64_t>(guestNowMs));
+        host.stop(static_cast<uint64_t>(hostNowMs));
     }
 }

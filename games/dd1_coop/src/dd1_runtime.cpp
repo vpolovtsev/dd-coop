@@ -6,6 +6,7 @@
 #include <bcrypt.h>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -54,6 +55,18 @@ const auto counterFrequency = [] {
     QueryPerformanceFrequency(&frequency);
     return frequency.QuadPart;
 }();
+
+const auto counterOrigin = [] {
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}();
+
+double highResClockMs(LONGLONG qpcNow) noexcept {
+    if (counterFrequency <= 0) return static_cast<double>(GetTickCount64());
+    const auto delta = qpcNow >= counterOrigin ? (qpcNow - counterOrigin) : 0LL;
+    return static_cast<double>(delta) * 1000.0 / static_cast<double>(counterFrequency);
+}
 
 bool regularFile(const std::filesystem::path& path) noexcept {
     const auto attributes = GetFileAttributesW(path.c_str());
@@ -706,8 +719,6 @@ void Dd1CoopRuntime::recoverFault() noexcept {
 void Dd1CoopRuntime::resetCombat() noexcept {
     lastLocalMotionId_ = 0;
     nextActionMs_ = nextClimbMs_ = 0;
-    lastEnemySimTick_ = 0;
-    lastEnemySimTickMs_ = 0;
     pendingAction_ = climbingActive_ = false;
     lastClimbTarget_ = {};
 }
@@ -907,6 +918,7 @@ void Dd1CoopRuntime::onGameThreadTick() noexcept {
                     canonicalRentalIds_ = std::move(baseline.canonicalRentedPawnIds);
                 }
             }
+            runner_->setRenderClockMs(highResClockMs(startTime.QuadPart));
             runner_->tick(now);
             if (activeHostPort_ && runner_->reconnectToken()) {
                 savedTokens_[activeHostPort_] = runner_->reconnectToken();
@@ -920,16 +932,7 @@ void Dd1CoopRuntime::onGameThreadTick() noexcept {
                 auto status = runner_->status();
                 if (status.state == SessionState::Active && !awaitingWorld_ && adapter_.atSafePoint()) {
                     if (!status.isHost && adapter_.features().enemySyncEnabled) {
-                        const auto simTick = runner_->currentSimTick();
-                        if (simTick != lastEnemySimTick_ || !lastEnemySimTickMs_) {
-                            lastEnemySimTick_ = simTick;
-                            lastEnemySimTickMs_ = now;
-                        }
-                        const double frac = std::clamp(
-                            static_cast<double>(now >= lastEnemySimTickMs_ ? now - lastEnemySimTickMs_ : 0ULL) *
-                                30.0 / 1000.0,
-                            0.0, 0.999);
-                        adapter_.tickEnemyInterpolation(static_cast<double>(simTick) + frac);
+                        adapter_.tickEnemyInterpolation(runner_->currentFractionalTick());
                     }
                     const bool combat = adapter_.features().combatSyncEnabled && now >= nextCombatTickMs_;
                     const bool voice = now >= nextAutoVoiceMs_;
@@ -1179,7 +1182,10 @@ void Dd1CoopRuntime::writeStatus(bool testGates) {
         << ",\"mainPawnParkedLive\":" << world_.mainPawnParkedLive
         << ",\"supportPawnsCount\":" << world_.supportPawnsCount
         << ",\"liveTransformWrites\":" << world_.liveTransformWrites
-        << ",\"liveMotionWrites\":" << world_.liveMotionWrites
+        << ",\"liveMotionWrites\":" << adapter_.liveMotionWrites()
+        << ",\"poseJitterCm\":" << (std::isfinite(h.poseJitterCm) ? h.poseJitterCm : 0.0)
+        << ",\"motionDetourHits\":" << h.motionDetourHits
+        << ",\"motionOverwrites\":" << h.motionOverwrites
         << ",\"localMotionId\":" << world_.local.activeActionId
         << ",\"locomotionState\":" << world_.local.locomotionState
         << ",\"localVelocity\":[" << world_.local.velocity.x << ',' << world_.local.velocity.y << ','

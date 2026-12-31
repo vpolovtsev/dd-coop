@@ -35,6 +35,11 @@ public:
     bool mainPawnParkedLive() const noexcept { return mainPawnParkedLive_; }
     uint64_t liveTransformWrites() const noexcept { return liveTransformWrites_; }
     uint64_t liveMotionWrites() const noexcept { return liveMotionWrites_; }
+    const sdk::MotionStats& motionStats() const noexcept { return motionStats_; }
+    const char* motionFsmState() const noexcept;
+    bool visualSwapActive() const noexcept;
+    float poseJitterCm() const noexcept { return poseJitterCm_; }
+    uint64_t fallbackFlips() const noexcept { return fallbackFlips_; }
     void resetCombat();
     void setHost(bool host) noexcept { isHost_ = host; }
     void updateGuestEnemies(double renderTick);
@@ -102,7 +107,7 @@ private:
         uint64_t nextResetMs{};
         float distanceM{};
         bool offLeash{};
-        sdk::MotionBanks banks;
+        bool motionFsmFailed{};
     };
     std::array<Puppet, 3> puppets_{};
     bool swapsDisabled_{}, timeApplied_{}, weatherApplied_{}, hasHostPose_{};
@@ -121,13 +126,12 @@ private:
     struct EnemyBinding {
         uintptr_t identity{};
         uint32_t characterId{};
-        sdk::MotionBanks banks;
         uintptr_t ai{}, navigation{};
         uint64_t lastSnapshotMs{};
         bool motionApplied{};
     };
     bool isHost_{};
-    EnemyInterpolationRegistry enemyInterp_;
+    EnemyInterpolationRegistry enemyInterp_{6}; // Two 10 Hz snapshots at 30 simulation ticks/s.
     std::vector<EnemyBinding> pendingEnemyRestore_;
     static sdk::Object liveCharacter(uintptr_t identity, uint32_t characterId);
     struct GuestDeath {
@@ -166,18 +170,25 @@ private:
     uint64_t postWakeDiagDueMs_{};
     uint64_t liveTransformWrites_{};
     uint64_t liveMotionWrites_{};
+    sdk::MotionStats motionStats_;
+    std::array<MotionSample, 4> learnedGaits_{};
+    float poseJitterCm_{};
+    uint64_t fallbackFlips_{};
     // Numeric identities only. Always reacquire live components before restoration.
     struct Suppression {
         uintptr_t character{};
         std::optional<uint32_t> id;
         uintptr_t ai{}, navigation{}, render{}, collision{}, hit{}, requestSet{};
         uintptr_t motionFsm{}, actionFsm{};
+        sdk::MotionOverrides motion;
+        uint64_t nextDriftLogMs{}, missingSinceMs{}, fallbackSinceMs{};
         std::optional<sdk::VisualState> original;
         uint32_t visualRevision{};
         uint64_t nextSwapMs{};
-        bool wasParked{}, locomotionFallback{};
+        bool wasParked{}, locomotionFallback{}, motionFsmDisabled{}, motionApplied{};
         bool hasDisabledSwitches() const noexcept {
-            return motionFsm || actionFsm || ai || navigation || render || collision || hit || requestSet;
+            return motionFsm || actionFsm || ai || navigation || render || collision || hit || requestSet ||
+                   motion.rootMode || motion.upperBlend || motionApplied;
         }
     };
     Suppression main_{};
@@ -188,7 +199,8 @@ private:
     void retryRestoration(bool stopping = false);
     bool restore(Suppression& pawn, bool report = false);
     void restoreOrDefer(Suppression& pawn);
-    bool suppress(Suppression& pawn, sdk::Object character, bool mainPawn);
+    bool suppress(Suppression& pawn, sdk::Object character, bool mainPawn, Puppet* slot = nullptr);
+    void applyPuppetMotion(Suppression&, Puppet&, sdk::Object, const ActorStateSample&, uint64_t now);
 };
 
 } // namespace ddcoop::dd2

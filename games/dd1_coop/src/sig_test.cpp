@@ -449,14 +449,37 @@ std::uint32_t& word(unsigned rva) {
 }
 
 // Shared cMotion entries in the private image, beyond the party records.
-constexpr unsigned motionEntries = 0x100000;
-std::uint32_t& motionEntry(unsigned id) { return word(motionEntries + 12 * id + 4); }
+constexpr unsigned mpMotionListOffset = 0xDD4;
+constexpr unsigned motionListsBase = 0x100000;
+
+unsigned motionListRva(unsigned bank) { return motionListsBase + (bank & 0xFu) * 0x1000; }
+unsigned motionListHeaderRva(unsigned bank) { return motionListRva(bank) + 0x100; }
+
+std::uint32_t& motionEntry(unsigned id) {
+    const unsigned bank = (id >> 8) & 0xFu;
+    const unsigned clip = id & 0xFFu;
+    return word(motionListHeaderRva(bank) + 8 + clip * 4);
+}
+
+void setBankClipCount(unsigned bank, std::uint16_t clipCount) {
+    auto* countPtr = reinterpret_cast<std::uint16_t*>(dd1::imageBase + motionListHeaderRva(bank) + 6);
+    if (clipCount > *countPtr) *countPtr = clipCount;
+}
+
+void forceBankClipCount(unsigned bank, std::uint16_t clipCount) {
+    auto* countPtr = reinterpret_cast<std::uint16_t*>(dd1::imageBase + motionListHeaderRva(bank) + 6);
+    *countPtr = clipCount;
+}
 
 void setupMotion(unsigned slot, unsigned id) {
-    const auto motion = actorRva(slot) + dd1::motionOffset;
+    const auto actor = actorRva(slot);
+    const auto motion = actor + dd1::motionOffset;
     word(motion) = dd1::imageBase + 0x1195D74;
-    word(motion + 0x134) = id + 1;
-    word(motion + 0x138) = dd1::imageBase + motionEntries;
+    const unsigned bank = (id >> 8) & 0xFu;
+    const unsigned clip = id & 0xFFu;
+    word(motionListRva(bank) + 0x60) = dd1::imageBase + motionListHeaderRva(bank);
+    setBankClipCount(bank, static_cast<std::uint16_t>(clip + 1));
+    word(actor + mpMotionListOffset + bank * 4) = dd1::imageBase + motionListRva(bank);
     motionEntry(id) = dd1::imageBase + 0x1C0000;
 }
 
@@ -642,8 +665,10 @@ bool motionBoundsTest(dd1::Dd1CoopAdapter& adapter) {
     const auto handle = adapter.spawnPuppet({}, ddcoop::LocalEngineSlot::E2_SupportPawn1);
     if (!handle) return false;
     constexpr auto motion = actorRva(2) + dd1::motionOffset;
+    word(actorRva(2) + mpMotionListOffset + 2 * 4) = 0; // Ensure unmounted bank 2 stays rejected.
     setupMotion(2, 4);
-    motionEntry(5) = motionEntry(4); // Non-null just past the end to isolate the count check.
+    forceBankClipCount(0, 5);
+    motionEntry(5) = motionEntry(4); // Non-null just past the end to isolate clipCount check.
     motionEntry(3) = 0;
     motionEntry(2) = motionEntry(4);
     auto& fields = word(motion + 4);
@@ -662,6 +687,7 @@ bool motionBoundsTest(dd1::Dd1CoopAdapter& adapter) {
                adapter.worldStatus().liveMotionWrites == before + writes;
     };
     if (!apply(5, 0xA4011234, 9.f, 0) || !apply(3, 0xA4011234, 9.f, 0) ||
+        !apply(0x0201u, 0xA4011234, 9.f, 0) || !apply(0xFFFFu, 0xA4011234, 9.f, 0) ||
         !apply(4, 0xA5030004, 1.5f, 1)) return false;
     word(motion + 0x40) = 0;
     motionEntry(3) = motionEntry(4);
@@ -930,8 +956,8 @@ bool wave2EnemyAndHudTest(dd1::Dd1CoopAdapter& adapter) {
     if (!adapter.applyEnemySnapshot(snap1Next)) return false;
     // Must not hard-snap immediately to 18.f on 2nd snapshot.
     if (word(actorA + 0x40) != std::bit_cast<unsigned>(10.f)) return false;
-    // With delayTicks=3, renderTick=15.0 samples targetTick=12.0 (midpoint of tick 10 @ 10.0f and tick 14 @ 18.0f -> 14.0f).
-    adapter.tickEnemyInterpolation(15.0);
+    // With delayTicks=6, renderTick=18.0 samples targetTick=12.0 (midpoint of tick 10 @ 10.0f and tick 14 @ 18.0f -> 14.0f).
+    adapter.tickEnemyInterpolation(18.0);
     const float interpX = std::bit_cast<float>(word(actorA + 0x40));
     if (!std::isfinite(interpX) || std::fabs(interpX - 14.f) > 0.05f ||
         word(actorA + 0x4C) != 0xCAFE1234) return false;
@@ -1094,8 +1120,13 @@ __declspec(noinline) void __stdcall fixturePayload(void* data) {
     if (data == &payloadCalls) ++payloadCalls;
 }
 std::array<unsigned, 4> actorUpdates{};
+std::function<void(void*)> fixtureUpdateHook;
 constexpr auto nativeX = std::bit_cast<unsigned>(-42.f);
 __declspec(noinline) void __fastcall fixtureUpdate(void* self, void*) {
+    if (fixtureUpdateHook) {
+        fixtureUpdateHook(self);
+        return;
+    }
     if (self == &updateCalls) ++updateCalls;
     for (unsigned i = 1; i < actorUpdates.size(); ++i) {
         if (reinterpret_cast<std::uintptr_t>(self) != dd1::imageBase + actorRva(i)) continue;
@@ -1106,8 +1137,186 @@ __declspec(noinline) void __fastcall fixtureUpdate(void* self, void*) {
     }
 }
 
+// Synthetic x86 cMotion::setMotionNo matching DDDA's 0x010570B0 (__thiscall / ret 4).
+__declspec(noinline) void __fastcall fixtureSetMotionNo(void* self, void*, std::uint16_t motionNo) {
+    if (!self) return;
+    auto* bytes = static_cast<std::uint8_t*>(self);
+    std::uint16_t flags{};
+    float time{};
+    std::memcpy(&flags, bytes + 6, sizeof(flags));
+    std::memcpy(&time, bytes + 0x40, sizeof(time));
+    flags |= 0x0002u;
+    if (time != 0.0f) flags |= 0x0100u;
+    std::memcpy(bytes + 4, &motionNo, sizeof(motionNo));
+    std::memcpy(bytes + 6, &flags, sizeof(flags));
+    std::memcpy(bytes + 0x44, &time, sizeof(time));
+}
+
+void callSetMotionNo(unsigned actorOffset, std::uint16_t motionNo) {
+    using ThiscallSetMotionNo = void (__thiscall*)(void*, std::uint16_t);
+    const auto fn = std::bit_cast<ThiscallSetMotionNo>(&fixtureSetMotionNo);
+    fn(reinterpret_cast<void*>(dd1::imageBase + actorOffset + dd1::motionOffset), motionNo);
+}
+
 void updatePawn(unsigned slot) {
     fixtureUpdate(reinterpret_cast<void*>(dd1::imageBase + actorRva(slot)), nullptr);
+}
+
+bool motionDetourAndPoseTest(dd1::Dd1CoopAdapter& adapter) {
+    namespace hooks = dd1::dd1_hooks;
+    const auto prevFeatures = adapter.features();
+    auto flags = prevFeatures;
+    flags.nativeMotionWrites = true;
+    adapter.setFeatures(flags);
+
+    constexpr unsigned puppetSlot = 2;
+    constexpr unsigned puppetActor = actorRva(puppetSlot);
+    constexpr unsigned puppetMotion = puppetActor + dd1::motionOffset;
+    constexpr unsigned playerActor = actorRva(0);
+    constexpr unsigned playerMotion = playerActor + dd1::motionOffset;
+    constexpr std::uint16_t kRemoteMotion = 42;
+    constexpr std::uint16_t kAiMotion = 77;
+    constexpr std::uint16_t kUnrelatedMotion = 88;
+    constexpr std::uint16_t kStaleMotion = 11;
+    constexpr std::uint16_t kInlineMotion = 99;
+
+    const auto savedPlayerVptr = word(playerMotion);
+    const auto savedPlayerFields = word(playerMotion + 4);
+    const auto savedPuppetVptr = word(puppetMotion);
+    const auto savedPuppetFields = word(puppetMotion + 4);
+    const auto savedPuppetTime = word(puppetMotion + 0x40);
+    const auto savedPuppetPrevTime = word(puppetMotion + 0x44);
+    const auto savedEntryRemote = motionEntry(kRemoteMotion);
+    const auto savedEntryAi = motionEntry(kAiMotion);
+    const auto savedEntryUnrelated = motionEntry(kUnrelatedMotion);
+
+    hooks::clearPuppetPoses();
+    const auto handle = adapter.spawnPuppet({}, ddcoop::LocalEngineSlot::E2_SupportPawn1);
+    struct Cleanup {
+        dd1::Dd1CoopAdapter& adapter;
+        dd1::Dd1FeatureFlags prevFeatures;
+        ddcoop::ActorHandle handle;
+        std::uint32_t savedPlayerVptr, savedPlayerFields, savedPuppetVptr, savedPuppetFields;
+        std::uint32_t savedPuppetTime, savedPuppetPrevTime;
+        std::uint32_t savedEntryRemote, savedEntryAi, savedEntryUnrelated;
+        ~Cleanup() {
+            fixtureUpdateHook = {};
+            if (handle) adapter.despawnPuppet(handle);
+            adapter.setFeatures(prevFeatures);
+            word(playerMotion) = savedPlayerVptr;
+            word(playerMotion + 4) = savedPlayerFields;
+            word(puppetMotion) = savedPuppetVptr;
+            word(puppetMotion + 4) = savedPuppetFields;
+            word(puppetMotion + 0x40) = savedPuppetTime;
+            word(puppetMotion + 0x44) = savedPuppetPrevTime;
+            motionEntry(kRemoteMotion) = savedEntryRemote;
+            motionEntry(kAiMotion) = savedEntryAi;
+            motionEntry(kUnrelatedMotion) = savedEntryUnrelated;
+        }
+    } cleanup{adapter, prevFeatures, handle, savedPlayerVptr, savedPlayerFields, savedPuppetVptr,
+              savedPuppetFields, savedPuppetTime, savedPuppetPrevTime,
+              savedEntryRemote, savedEntryAi, savedEntryUnrelated};
+    if (!handle) return false;
+
+    setupMotion(puppetSlot, kUnrelatedMotion);
+    setBankClipCount(0, kUnrelatedMotion + 1);
+    motionEntry(kRemoteMotion) = dd1::imageBase + 0x1C0000;
+    motionEntry(kAiMotion) = dd1::imageBase + 0x1C0000;
+    motionEntry(kUnrelatedMotion) = dd1::imageBase + 0x1C0000;
+    word(puppetMotion + 0x40) = std::bit_cast<unsigned>(0.5f);
+    word(puppetMotion + 0x44) = 0;
+    word(puppetMotion + 4) = 0x00000000u | kStaleMotion;
+
+    word(playerMotion) = dd1::imageBase + 0x1195D74;
+    word(playerMotion + 4) = 0;
+    word(playerMotion + 0x40) = 0;
+    word(playerMotion + 0x44) = 0;
+
+    ddcoop::ActorStateSample sample{};
+    sample.flags = 1;
+    sample.position = {10.0f, 0.0f, 0.0f};
+    sample.rotation = {0.0f, 1.0f, 0.0f, 0.0f};
+    sample.activeActionId = kRemoteMotion;
+    adapter.applyState(handle, sample);
+
+    // 1. Verify pre-update AND post-update transform writes, pre-update setMotionNo.original,
+    //    detour interception for bound puppet, unrelated pass-through, and poseJitterCm EMA.
+    word(puppetActor + 0x40) = std::bit_cast<unsigned>(1.0f);
+    word(puppetActor + 0x54) = 0;
+    word(puppetMotion + 4) = kStaleMotion; // Force pre-update setMotionNo.original call.
+
+    const auto beforeTel = hooks::telemetry();
+    const auto beforeWrites = adapter.liveMotionWrites();
+    bool sawPrePos = false;
+    bool sawPreRot = false;
+    bool sawPreMotion = false;
+    bool sawDetourSub = false;
+    bool sawUnrelatedPassthrough = false;
+
+    fixtureUpdateHook = [&](void* self) {
+        if (reinterpret_cast<std::uintptr_t>(self) != dd1::imageBase + puppetActor) return;
+        sawPrePos = word(puppetActor + 0x40) == std::bit_cast<unsigned>(10.0f);
+        sawPreRot = word(puppetActor + 0x54) == std::bit_cast<unsigned>(1.0f);
+        sawPreMotion = (word(puppetMotion + 4) & 0xFFFFu) == kRemoteMotion;
+        // Vanilla AI calls cMotion::setMotionNo(kAiMotion) on bound puppet -> must substitute kRemoteMotion.
+        callSetMotionNo(puppetActor, kAiMotion);
+        sawDetourSub = (word(puppetMotion + 4) & 0xFFFFu) == kRemoteMotion;
+        // Unrelated actor calls cMotion::setMotionNo(kUnrelatedMotion) -> must pass through unmodified.
+        callSetMotionNo(playerActor, kUnrelatedMotion);
+        sawUnrelatedPassthrough = (word(playerMotion + 4) & 0xFFFFu) == kUnrelatedMotion;
+        // Simulate 0.50m (50.0cm) native displacement + rotation overwrite during update.original().
+        word(puppetActor + 0x40) = std::bit_cast<unsigned>(10.50f);
+        word(puppetActor + 0x54) = 0;
+    };
+    updatePawn(puppetSlot);
+    fixtureUpdateHook = {};
+
+    const auto afterTel1 = hooks::telemetry();
+    const auto afterWrites1 = adapter.liveMotionWrites();
+    if (!sawPrePos || !sawPreRot || !sawPreMotion || !sawDetourSub || !sawUnrelatedPassthrough) return false;
+    if (word(puppetActor + 0x40) != std::bit_cast<unsigned>(10.0f) ||
+        word(puppetActor + 0x54) != std::bit_cast<unsigned>(1.0f) ||
+        word(puppetActor + 0x4C) != 0x12345678) return false;
+    if (afterTel1.motionDetourHits != beforeTel.motionDetourHits + 1 ||
+        afterTel1.motionOverwrites != beforeTel.motionOverwrites ||
+        afterWrites1 != beforeWrites + 2 || // 1 pre-update setMotionNo.original + 1 detour substitution
+        std::fabs(afterTel1.poseJitterCm - 50.0) > 0.1) return false;
+
+    // 2. Second update with 0cm drift decays EMA: 50.0 * 0.8 + 0.0 * 0.2 = 40.0cm.
+    fixtureUpdateHook = [&](void*) {};
+    updatePawn(puppetSlot);
+    fixtureUpdateHook = {};
+    const auto afterTel2 = hooks::telemetry();
+    if (std::fabs(afterTel2.poseJitterCm - 40.0) > 0.1) return false;
+
+    // 3. Invalid remoteMotion in hasMotion table must NOT substitute (passes AI motion through safely).
+    motionEntry(kRemoteMotion) = 0;
+    fixtureUpdateHook = [&](void*) { callSetMotionNo(puppetActor, kAiMotion); };
+    updatePawn(puppetSlot);
+    fixtureUpdateHook = {};
+    const auto afterTel3 = hooks::telemetry();
+    if ((word(puppetMotion + 4) & 0xFFFFu) != kAiMotion ||
+        afterTel3.motionDetourHits != afterTel2.motionDetourHits) return false;
+    motionEntry(kRemoteMotion) = dd1::imageBase + 0x1C0000;
+
+    // 4. Inline write bypassing cMotion::setMotionNo increments motionOverwrites telemetry.
+    fixtureUpdateHook = [&](void*) { word(puppetMotion + 4) = kInlineMotion; };
+    updatePawn(puppetSlot);
+    fixtureUpdateHook = {};
+    const auto afterTel4 = hooks::telemetry();
+    if (afterTel4.motionOverwrites != afterTel3.motionOverwrites + 1) return false;
+
+    // 5. nativeMotionWrites=false disables detour substitution cleanly without crashing.
+    flags.nativeMotionWrites = false;
+    adapter.setFeatures(flags);
+    adapter.applyState(handle, sample);
+    fixtureUpdateHook = [&](void*) { callSetMotionNo(puppetActor, kAiMotion); };
+    updatePawn(puppetSlot);
+    fixtureUpdateHook = {};
+    const auto afterTel5 = hooks::telemetry();
+    return (word(puppetMotion + 4) & 0xFFFFu) == kAiMotion &&
+           afterTel5.motionDetourHits == afterTel4.motionDetourHits &&
+           afterTel5.motionOverwrites == afterTel4.motionOverwrites;
 }
 
 bool puppetUpdateTest(dd1::Dd1CoopAdapter& adapter) {
@@ -1409,7 +1618,8 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
     if (!has("\"steamCallbackTicks\":0") || !has("\"gatesOk\":true") ||
         !has("\"dinputKeyboardSeen\":false") || !has("\"sKeyboardSeen\":false") ||
         !has("\"sAppActive\":false")) return false;
-    for (const auto* key : {"liveMotionWrites", "profilesApplied", "enemySnapshotsSent", "enemySnapshotsReceived",
+    for (const auto* key : {"liveMotionWrites", "poseJitterCm", "motionDetourHits", "motionOverwrites",
+                            "profilesApplied", "enemySnapshotsSent", "enemySnapshotsReceived",
                             "hitsApplied", "climbStatesApplied", "lootDropsApplied", "questsSynced",
                             "enemyDeathsApplied", "itemPickupsApplied", "rewardDupsApplied",
                             "worldStatesApplied", "dialogueEventsApplied"})
@@ -2065,7 +2275,12 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
     if (!onTick([&] { return motionTest(adapter); })) return false;
     std::puts("PASS motion vptr, bounded per-slot velocity, locomotion, E2/E3 flags, deduplication and X isolation");
     if (!onTick([&] { return motionBoundsTest(adapter); })) return false;
-    std::puts("PASS cMotion hasMotion bounds and null entries, setMotionNo flags and time copy");
+    std::puts("PASS uModel::findMotion/rMotionList::getMotion bounds, unmounted bank, 0xFFFF and null entries");
+    if (!onTick([&] { return motionDetourAndPoseTest(adapter); })) return false;
+    submit("status");
+    if (has("\"poseJitterCm\":0,") || has("\"motionDetourHits\":0,") ||
+        has("\"motionOverwrites\":0,") || has("\"liveMotionWrites\":0,")) return false;
+    std::puts("PASS pre/post pose writes, cMotion::setMotionNo detour substitution, pass-through, poseJitterCm and motionOverwrites telemetry");
     if (!onTick([&] { return profileTest(adapter); })) return false;
     std::puts("PASS DD1P profile bounds, both rental tails, repeated saves and despawn restore");
     if (!onTick([&] { return metadataProfileTest(adapter); })) return false;
@@ -2262,7 +2477,8 @@ bool runtimeTest(const wchar_t* executable, const std::filesystem::path& root) {
         ok = dd1::dd1_hooks::installFixtures(manager, log, runtime, {
             std::bit_cast<void*>(&fixtureSave), std::bit_cast<void*>(&fixtureUpload),
             std::bit_cast<void*>(&fixturePayload), std::bit_cast<void*>(&fixtureUpdate),
-            std::bit_cast<void*>(&fixtureKeyboardUpdate), std::bit_cast<void*>(&fixtureCallback)}) &&
+            std::bit_cast<void*>(&fixtureKeyboardUpdate), std::bit_cast<void*>(&fixtureSetMotionNo),
+            std::bit_cast<void*>(&fixtureCallback)}) &&
             exerciseRuntime(runtime, dir, adapter);
         ok = dd1::dd1_hooks::disableAndDrain() && manager.shutdownHooks() && ok;
         dd1::dinput_inject::setLogger(nullptr);
@@ -2313,8 +2529,11 @@ bool binaryTest(const wchar_t* path) {
         !branchesTo(0xEA6A92, 0xDECD50) || !branchesTo(0xDECD62, 0xDB76E0) ||
         dd1::uniqueOffset(text, "8B 41 04 C1 E8 0B 24 01 C3") != 0xDB7540u - 0x401000 ||
         dd1::uniqueOffset(text, "80 7C 24 04 00 74 0A 81 49 04 00 08 00 00 C2 04 00 "
-                                "81 61 04 FF F7 FF FF C2 04 00") != 0x436D50u - 0x401000) return false;
-    std::puts("PASS Phase 2B worker slot 5, actor/coord/unit reflection slots and Draw accessors");
+                                "81 61 04 FF F7 FF FF C2 04 00") != 0x436D50u - 0x401000 ||
+        dd1::uniqueOffset(text, "8B 44 24 04 3B 81 34 01 00 00 73 15 8B 89 38 01 00 00 "
+                                "8D 04 40 83 7C 81 04 00 74 05 B0 01 C2 04 00 32 C0 C2 04 00") !=
+            0x01057110u - 0x401000) return false;
+    std::puts("PASS Phase 2B worker slot 5, actor/coord/unit reflection slots, Draw accessors and cMotion::hasMotion");
     for (const auto& sig : dd1::signatures) {
         if (!dd1::resolve(text, 0x400000, sig)) {
             std::printf("FAIL %s %s\n", sig.name, sig.slot ? "slot" : "MtDTI");

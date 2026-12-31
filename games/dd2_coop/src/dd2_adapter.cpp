@@ -100,6 +100,13 @@ float distance(Vec3 a, Vec3 b) {
     return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
 
+std::optional<size_t> groundGait(const ActorStateSample& state) {
+    // Wire state 3 is airborne. Split the running state at the controller's dash speed.
+    if (state.locomotionState > 2) return {};
+    if (state.locomotionState == 2 && std::hypot(state.velocity.x, state.velocity.z) >= 6.0f) return 3;
+    return state.locomotionState;
+}
+
 Switch visibleSwitch(sdk::Object character) {
     const auto toggler = sdk::getObject(character, "app.Character", "get_MeshVisibleToggler()",
                                         "app.CharacterMeshVisibleToggler");
@@ -133,6 +140,20 @@ void Dd2CoopAdapter::probe(bool refresh) {
 
 bool Dd2CoopAdapter::atSafePoint() const {
     return verified_ && sdk::onUpdate() && !saveGate_.isSaveWriteInProgress();
+}
+
+const char* Dd2CoopAdapter::motionFsmState() const noexcept {
+    for (const auto& slot : puppets_) {
+        if (slot.handle && slot.motionFsmFailed) return "failed";
+    }
+    for (const auto& binding : support_) {
+        if (binding.motionFsmDisabled) return "disabled";
+    }
+    return "absent";
+}
+
+bool Dd2CoopAdapter::visualSwapActive() const noexcept {
+    return std::ranges::any_of(support_, [](const auto& binding) { return binding.original.has_value(); });
 }
 
 ActorHandle Dd2CoopAdapter::spawnPuppet(const CharacterProfileMsg& profile, LocalEngineSlot seat) {
@@ -221,24 +242,28 @@ bool Dd2CoopAdapter::restore(Suppression& pawn, bool report) {
     }
     if (pawn.id == id) {
         if (pawn.original && sdk::restoreVisuals(character, *pawn.original)) pawn.original.reset();
-        if (pawn.motionFsm) {
+        sdk::restoreMotionOverrides(character, pawn.motion);
+        if (pawn.motionApplied) {
             sdk::resetMotionSpeed(character, 0);
             sdk::resetMotionSpeed(character, 1);
-            fsmSwitch(character, true).toggle(false, pawn.motionFsm);
+            pawn.motionApplied = false;
         }
+        if (pawn.motionFsm) fsmSwitch(character, true).toggle(false, pawn.motionFsm);
         if (pawn.actionFsm) fsmSwitch(character, false).toggle(false, pawn.actionFsm);
         if (pawn.requestSet) enabledSwitch(character, "get_RequestSet()", "via.physics.RequestSetCollider")
             .toggle(false, pawn.requestSet);
         if (pawn.hit) enabledSwitch(character, "get_Hit()", "app.HitController")
             .toggle(false, pawn.hit);
         const auto collision = enabledSwitch(character, "get_CharaController()", "via.physics.CharacterController");
-        const bool ownedCollision = pawn.collision && pawn.collision == reinterpret_cast<uintptr_t>(collision.component);
-        if (pawn.collision) collision.toggle(false, pawn.collision);
-        if (ownedCollision && !pawn.collision) {
-            // A parked safeWarp can move the Transform while the capsule is disabled.
+        const auto ownedCollision = pawn.collision;
+        if (ownedCollision && collision.toggle(false, pawn.collision) &&
+            ownedCollision == reinterpret_cast<uintptr_t>(collision.component)) {
+            // Both parked and driven pawns can move while their capsule is off.
+            // Retain the identity for retry until re-enable AND warp succeed.
             const auto warp = sdk::findMethod("via.physics.CharacterController", "warp()", "System.Void");
             reframework::InvokeRet ignored{};
-            sdk::invokeMethod(warp, collision.component, ignored);
+            if (!collision.liveState() || !sdk::invokeMethod(warp, collision.component, ignored))
+                pawn.collision = ownedCollision;
         }
         if (pawn.render) visibleSwitch(character).toggle(false, pawn.render);
         if (pawn.navigation) enabledSwitch(character, "get_NavigationAI()", "app.NavigationAI")
@@ -280,7 +305,7 @@ bool Dd2CoopAdapter::restore(Suppression& pawn, bool report) {
     return true;
 }
 
-bool Dd2CoopAdapter::suppress(Suppression& pawn, sdk::Object character, bool mainPawn) {
+bool Dd2CoopAdapter::suppress(Suppression& pawn, sdk::Object character, bool mainPawn, Puppet* slot) {
     const auto identity = reinterpret_cast<uintptr_t>(character);
     if (pawn.character && pawn.character != identity) restoreOrDefer(pawn);
     if (!character) return false;
@@ -303,18 +328,24 @@ bool Dd2CoopAdapter::suppress(Suppression& pawn, sdk::Object character, bool mai
         restore(pawn);
         return false;
     }
+    const auto controller = enabledSwitch(character, "get_CharaController()", "via.physics.CharacterController");
+    const bool controllerOff = sdk::findMethod("via.physics.CharacterController", "warp()", "System.Void") &&
+                               controller.toggle(true, pawn.collision);
     if (!mainPawn) {
         const auto action = fsmSwitch(character, false);
         const auto motion = fsmSwitch(character, true);
-        if ((action.component && !action.toggle(true, pawn.actionFsm)) ||
-            (!pawn.locomotionFallback && motion.component && !motion.toggle(true, pawn.motionFsm))) {
+        const bool disableMotion = !pawn.locomotionFallback && motion.component;
+        const bool failed = disableMotion && !motion.toggle(true, pawn.motionFsm);
+        if (slot) slot->motionFsmFailed = failed;
+        if (failed || !controllerOff || (action.component && !action.toggle(true, pawn.actionFsm))) {
             restore(pawn);
             return false;
         }
+        pawn.motionFsmDisabled = disableMotion;
+        sdk::suppressRootMotion(character, pawn.motion);
     }
     if (mainPawn) {
-        const bool collision = enabledSwitch(character, "get_CharaController()", "via.physics.CharacterController")
-            .toggle(true, pawn.collision) && pawn.collision;
+        const bool collision = controllerOff && pawn.collision;
         const bool hit = enabledSwitch(character, "get_Hit()", "app.HitController")
             .toggle(true, pawn.hit) && pawn.hit;
         const bool requestSet = enabledSwitch(character, "get_RequestSet()", "via.physics.RequestSetCollider")
@@ -356,6 +387,7 @@ void Dd2CoopAdapter::applyState(ActorHandle handle, const ActorStateSample& stat
             }
         }
         auto& slot = puppets_[i];
+        slot.motionFsmFailed = false;
         if (!sdk::validPose(pose.position, pose.rotation) || !finite(pose.velocity) ||
             !std::isfinite(pose.hp) || !std::isfinite(pose.maxHp)) {
             if (i < support_.size()) restoreOrDefer(support_[i]);
@@ -370,7 +402,6 @@ void Dd2CoopAdapter::applyState(ActorHandle handle, const ActorStateSample& stat
         auto& binding = support_[i];
         if (!(pose.flags & 1) || !player || !sdk::isGamePlaying()) {
             restoreOrDefer(binding);
-            slot.banks = {};
             return;
         }
         auto& pin = slot.pinnedCharaId;
@@ -397,7 +428,6 @@ void Dd2CoopAdapter::applyState(ActorHandle handle, const ActorStateSample& stat
         const auto character = sdk::partyPawnCharacter(pin);
         if (!character || pin == puppets_[1 - i].pinnedCharaId || slot.offLeash) {
             restoreOrDefer(binding);
-            slot.banks = {};
             if (now >= slot.nextResetMs) slot.nextResetMs = now + 1000;
             return;
         }
@@ -405,7 +435,7 @@ void Dd2CoopAdapter::applyState(ActorHandle handle, const ActorStateSample& stat
             sdk::resetPawnLostTimer(pin);
             slot.nextResetMs = now + 1000;
         }
-        if (!suppress(binding, character, false)) return;
+        if (!suppress(binding, character, false, &slot)) return;
         if (swapsDisabled_ && binding.original) {
             if (sdk::restoreVisuals(character, *binding.original)) binding.original.reset();
         } else if (!swapsDisabled_ && slot.profile.revision && binding.visualRevision != slot.profile.revision &&
@@ -413,7 +443,6 @@ void Dd2CoopAdapter::applyState(ActorHandle handle, const ActorStateSample& stat
             binding.nextSwapMs = now + 2000;
             if (sdk::swapVisuals(character, slot.profile, binding.original, swapsDisabled_)) {
                 binding.visualRevision = slot.profile.revision;
-                slot.banks = {};
             }
         }
         const auto result = sdk::applyTransform(character, pose);
@@ -422,27 +451,87 @@ void Dd2CoopAdapter::applyState(ActorHandle handle, const ActorStateSample& stat
             restore(binding);
             return;
         }
-        if (sdk::applyMotionLayer(character, 0, pose.fullBody, slot.banks)) {
-            ++liveMotionWrites_;
-            if (binding.locomotionFallback) {
-                binding.locomotionFallback = false;
-                fsmSwitch(character, true).toggle(true, binding.motionFsm);
+        if (const auto actual = sdk::characterPosition(character)) {
+            const float cm = distance(*actual, pose.position) * 100.0f;
+            if (std::isfinite(cm)) {
+                poseJitterCm_ += 0.1f * (cm - poseJitterCm_);
+                if (cm > 5.0f && now >= binding.nextDriftLogMs) {
+                    logLine(std::format("event=dd2_pose_drift charaId={} driftCm={:.2f}", pin, cm));
+                    binding.nextDriftLogMs = now + 1000;
+                }
             }
-        } else {
-            // Missing banks require the rental's own locomotion graph to advance.
-            // Keep action selection, navigation and decisions suppressed.
-            binding.locomotionFallback = true;
-            if (binding.motionFsm) fsmSwitch(character, true).toggle(false, binding.motionFsm);
-            sdk::applyLocomotion(character, pose);
         }
-        if (sdk::applyMotionLayer(character, 1, pose.upperBody, slot.banks)) ++liveMotionWrites_;
+
+        applyPuppetMotion(binding, slot, character, pose, now);
         return;
+    }
+}
+
+void Dd2CoopAdapter::applyPuppetMotion(Suppression& binding, Puppet& slot, sdk::Object character,
+                                      const ActorStateSample& pose, uint64_t now) {
+    // While the graph owns locomotion, probe without overwriting its pose.
+    const auto gait = groundGait(pose);
+    const bool locomotion = gait && (pose.fullBody.flags & 2) && !(pose.flags & 2);
+    const auto play = [&](const MotionSample& sample, sdk::Playback mode) {
+        return sdk::applyMotionLayer(character, 0, sample, motionStats_,
+            binding.locomotionFallback ? sdk::Playback::Probe : mode);
+    };
+    bool playable = play(pose.fullBody, locomotion ? sdk::Playback::Locomotion : sdk::Playback::Action);
+    // A known cross-vocation mismatch can use the learned gait immediately.
+    // Hold the current clip through brief gaps in the remote samples.
+    constexpr uint64_t holdMs = 250;
+    const bool missing = !(pose.fullBody.flags & 1);
+    if (!missing) binding.missingSinceMs = 0;
+    else if (!binding.missingSinceMs) binding.missingSinceMs = now;
+    if (!playable && gait && (!missing || now - binding.missingSinceMs >= holdMs)) {
+        const auto& learned = learnedGaits_[*gait];
+        if (missing || learned.bankId != pose.fullBody.bankId || learned.motionId != pose.fullBody.motionId)
+            playable = play(learned, sdk::Playback::Learned);
+    }
+    if (playable && !binding.locomotionFallback) {
+        binding.motionApplied = true;
+        ++liveMotionWrites_;
+    }
+
+    // Require sustained loss AND sustained recovery before changing FSM ownership.
+    const bool wantFallback = !playable;
+    if (wantFallback == binding.locomotionFallback) {
+        binding.fallbackSinceMs = 0;
+    } else if (!binding.fallbackSinceMs) {
+        binding.fallbackSinceMs = now;
+    } else if (now - binding.fallbackSinceMs >= holdMs) {
+        const auto motion = fsmSwitch(character, true);
+        if ((motion.component || binding.motionFsm) && !motion.toggle(!wantFallback, binding.motionFsm)) {
+            slot.motionFsmFailed = true;
+        } else {
+            if (wantFallback && binding.motionApplied) sdk::resetMotionSpeed(character, 0);
+            binding.motionFsmDisabled = !wantFallback && motion.component;
+            binding.locomotionFallback = wantFallback;
+            binding.fallbackSinceMs = 0;
+            ++fallbackFlips_;
+        }
+    }
+    if (binding.locomotionFallback) sdk::applyLocomotion(character, pose);
+    if (sdk::applyMotionLayer(character, 1, pose.upperBody, motionStats_, sdk::Playback::Action, &binding.motion)) {
+        binding.motionApplied = true;
+        ++liveMotionWrites_;
     }
 }
 
 ActorStateSample Dd2CoopAdapter::sampleLocal(NetId id) {
     if (!atSafePoint() || !sdk::isGamePlaying()) return {};
-    if (id.kind == ActorKind::Arisen) return sdk::sampleTransform(sdk::manualPlayer());
+    if (id.kind == ActorKind::Arisen) {
+        const auto player = sdk::manualPlayer();
+        const auto sample = sdk::sampleTransform(player);
+        // sampleTransform samples layer 0 once. Keep only grounded, unarmed loops,
+        // never the local frame (the rental must advance its own phase).
+        const auto gait = groundGait(sample);
+        if (gait && (sample.flags & 3) == 1 && (sample.fullBody.flags & 3) == 3 &&
+            sample.fullBody.speed > 0 && !sdk::isClimbingCharacter(player)) {
+            learnedGaits_[*gait] = {sample.fullBody.bankId, sample.fullBody.motionId, 0.0f, 1.0f, 3};
+        }
+        return sample;
+    }
     if (id.kind == ActorKind::MainPawn) return sdk::sampleTransform(sdk::findPawns().main);
     return {};
 }
@@ -458,10 +547,8 @@ void Dd2CoopAdapter::resetCombat() {
     pendingDeaths_.clear();
     questStages_.clear();
     sdk::clearMotionHistory();
-    for (auto& puppet : puppets_) {
-        puppet.climb.reset();
-        puppet.banks = {};
-    }
+    learnedGaits_.fill({});
+    for (auto& puppet : puppets_) puppet.climb.reset();
 }
 
 std::optional<float> Dd2CoopAdapter::guestHitBaseline(uint16_t index, sdk::Object enemy, uint32_t charaId,
@@ -560,7 +647,6 @@ void Dd2CoopAdapter::unbindEnemy(NetId id) {
     const auto it = liveEnemies_.find(id);
     if (it == liveEnemies_.end()) return;
     if (!restoreEnemy(it->second)) {
-        it->second.banks = {};
         pendingEnemyRestore_.push_back(std::move(it->second));
     }
     liveEnemies_.erase(it);
@@ -608,7 +694,7 @@ sdk::Object Dd2CoopAdapter::resolveEnemy(NetId id, std::optional<uint32_t> bindA
     }
     if (best) {
         clearEnemyCredit(id.index);
-        liveEnemies_.emplace(id, EnemyBinding{reinterpret_cast<uintptr_t>(best), *bindArchetype, {}});
+        liveEnemies_.emplace(id, EnemyBinding{reinterpret_cast<uintptr_t>(best), *bindArchetype});
     }
     return best;
 }
@@ -644,7 +730,7 @@ bool Dd2CoopAdapter::sampleHostEnemies(std::vector<EnemySnapshotMsg>& out) {
         const NetId id{0, ActorKind::Enemy, static_cast<uint16_t>(i + 1)};
         out.push_back({id, *charaId, 0, state.position, state.velocity, state.rotation,
                        state.locomotionState, state.activeActionId, state.hp, state.maxHp, 1, state.fullBody});
-        liveEnemies_.emplace(id, EnemyBinding{reinterpret_cast<uintptr_t>(enemy), *charaId, {}});
+        liveEnemies_.emplace(id, EnemyBinding{reinterpret_cast<uintptr_t>(enemy), *charaId});
         cacheEnemy(out.back());
     }
     return !out.empty();
@@ -706,7 +792,8 @@ void Dd2CoopAdapter::updateGuestEnemies(double renderTick) {
             unbindEnemy(id);
             continue;
         }
-        if (sdk::applyMotionLayer(enemy, 0, sample.fullBody, binding.banks)) binding.motionApplied = true;
+        const auto playback = sample.fullBody.flags & 2 ? sdk::Playback::Locomotion : sdk::Playback::Action;
+        if (sdk::applyMotionLayer(enemy, 0, sample.fullBody, motionStats_, playback)) binding.motionApplied = true;
     }
 }
 

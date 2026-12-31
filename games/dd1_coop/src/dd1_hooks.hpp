@@ -15,7 +15,7 @@ inline constexpr unsigned motionOffset = 0x380;
 inline constexpr unsigned setMotionNoRva = 0x00C570B0;
 
 // resolve() validates a unique site and its embedded operand. Only siteRva
-// selects an entry point. Only the first five sites are detoured directly.
+// selects an entry point. The first five sites plus cMotion_setMotionNo are detoured directly.
 inline constexpr Signature phase2Signatures[]{
     {"sSave_serialize", false, 0x964C0, 4, 0x14FA4D4, 0, 0,
      "53 55 8B 2D D4 A4 8F 01 57 8D BD 7C 01 00 00 BB 05 00 00 00 6A 01 68 50"},
@@ -65,6 +65,8 @@ struct Telemetry {
     ddcoop::SaveMode saveMode;
     DWORD gameThreadId;
     std::uint64_t saveObserveCount, riftObserveCount, blockedRiftUploads, aiSuppressedTicks, steamCallbackTicks;
+    std::uint64_t motionDetourHits, motionOverwrites, motionWrites;
+    double poseJitterCm;
 };
 
 bool verifySite(Bytes text, std::uintptr_t base, const Signature& sig);
@@ -89,12 +91,14 @@ struct PuppetPoseOverride {
     ddcoop::Vec3 pos{};
     ddcoop::Quat rot{};
     bool active{};
+    std::uint16_t motionNo{};
+    bool applyMotion{};
 };
 void setPuppetPose(unsigned index, const PuppetPoseOverride& pose) noexcept;
 void clearPuppetPoses() noexcept;
 #ifdef DD1_SIG_TEST
 inline std::function<void()> fixtureTick;
-bool installFixtures(HookManager&, const Log&, Dd1CoopRuntime&, const std::array<void*, 6>& entries);
+bool installFixtures(HookManager&, const Log&, Dd1CoopRuntime&, const std::array<void*, 7>& entries);
 #endif
 } // namespace dd1_hooks
 } // namespace dd1

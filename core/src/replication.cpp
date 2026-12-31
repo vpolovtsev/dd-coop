@@ -109,9 +109,11 @@ InterpolatedPose InterpolationBuffer::sample(double renderTick) const noexcept {
     }
     if (targetTick >= static_cast<double>(samples_.back().tick)) {
         copySnapToPose(samples_.back().snap, out);
-        // Bounded dead-reckoning extrapolation up to 4 ticks for small jitter spikes.
-        const double over = targetTick - static_cast<double>(samples_.back().tick);
-        if (over > 0.0 && over <= 4.0) {
+        // Bounded dead-reckoning extrapolation clamped to 4 ticks so brief stalls hold
+        // the extrapolated endpoint instead of snapping backward to the newest sample.
+        constexpr double kMaxExtrapolationTicks = 4.0;
+        const double over = std::min(targetTick - static_cast<double>(samples_.back().tick), kMaxExtrapolationTicks);
+        if (over > 0.0) {
             const float dtSec = static_cast<float>(over / 30.0);
             const auto& v = samples_.back().snap.velocity;
             if (std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)) {

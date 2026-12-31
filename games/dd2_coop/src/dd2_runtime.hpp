@@ -68,8 +68,6 @@ private:
     uint64_t launchConnectLobbyId_{}, pendingInviteLobbyId_{}, nextSteamBindMs_{};
     std::unique_ptr<platform::UdpLoopbackTransport> transport_;
     std::unique_ptr<CoopSessionRunner> runner_;
-    uint64_t runnerStartMs_{};
-    uint32_t simTickRateHz_{};
     SessionRunnerStatus lastStatus_;
     std::vector<std::string> errors_;
     std::unordered_map<uint16_t, uint64_t> savedTokens_;

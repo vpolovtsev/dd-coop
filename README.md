@@ -42,22 +42,31 @@ True 2–4 player Steam P2P co-op for **Dragon's Dogma: Dark Arisen** (`DDDA.exe
 - **Individual Progression, Combat, Climbing, Quest Sync & Instanced Loot**:
   - The shared runner and offline tests cover per-player reward accounting, deterministic loot rolls, hit deduplication, climbing, quest progression and motion sync. DD1 kill detection requires an observed HP drop from positive to zero or below. In DD1 4P, the fourth actor (`X_ExtraPuppet`) has pose, climb and voice tracking outside saves.
 
-### What's New in `v0.3.0-alpha` (`modVersion = 2`)
+### What's New in `v0.3.1-alpha` (`modVersion = 2`)
 
-> **Important:** All players in a session must update to `v0.3.0-alpha` (`modVersion = 2`; older `v0.2.x` builds are rejected cleanly at handshake).
+> **Important:** Wire-compatible with `v0.3.0-alpha` (`modVersion = 2`), though all players are encouraged to update together for the animation and nameplate fixes. Keep save backups enabled while testing combat/XP sync.
 
+- **Smoother Core Timing & Interpolation (`dd_coop_core`)**:
+  - Raised default `snapshotRateHz` from `20` to `30` (1:1 with `simTickRateHz = 30`).
+  - Added high-resolution monotonic render clock (`setRenderClockMs` / `currentFractionalTick`) with slewed fractional guest `Pong` offset (`±15` EMA target, `1.0`-tick deadband, `<= 0.10` ticks/call slew — eliminates whole-tick jumps).
+  - Added clamped extrapolation (`<= 4.0` ticks) and `enemyInterp_` delay `3 -> 6` ticks.
 - **Dragon's Dogma 2 (Primary Co-op Target)**:
-  - **Real Identity & 60 FPS Nameplates**: Shows each friend's real Arisen/Pawn name, level, vocation, transient `"DD2M"` appearance/weapons (`PartSwapper::restore` with fingerprint checks, restored on despawn/off-leash/stop), HP bar, and `[DOWN]` indicator.
-  - **Smooth Animations & Stable Seating**: Full-body and upper-body animation sync via `Motion::getLayer` + `TreeLayer::changeMotion` (with `MotionFsm2` suppression/restore and `LocomotionController` fallback), stable rental pinning, and a 45 m leash.
-  - **Host-Authoritative Combat & Progression**: `Ch200000::get_Chara()` enemy unwrapping, live host delta-damage (`applyHostEnemyHitDelta`), reliable enemy death propagation (`applyEnemyKilled`), guest enemy interpolation & AI suppression/restore, and real item/chest/gold (`IsCash`)/XP/DCP duplication via `ItemManager::getItem` and static `app.ExpDispenser::addExpAndJobPoint` hooks (10/10 save/Rift hooks + 8/8 gameplay hooks installed live, with a 15 s shared-chest double-open guard and nesting/echo guards).
-  - **Host Dialogue Control & Guest Listen-In**: Guests cannot hijack quest NPCs (shops/inns remain accessible) while receiving host dialogue subtitles and native Wwise voice playback (with spatial fallback).
-  - **World Look & Teleport to Host**: Visual-only `setTimeLook` / `changeWeatherLook` sync (released cleanly on stop) and a `Teleport to Host` command (`warp_to_host`).
-- **Dragon's Dogma: Dark Arisen (Experimental Sync / Stability Overhaul)**:
-  - **Stutter & Crash Fixes**: Eliminated per-tick `VirtualQuery` storm, unconditional 40 ms overlay repaints, `MOVEFILE_WRITE_THROUGH` flushes, and per-packet Steam lobby scans. Live dual-role tests run at `~89–118 µs` avg tick (`0` ticks over 5 ms).
-  - **Rendering, Pairing & Crash Forensics**: Post-`uCmc::slot8` pose override keeps native rendering alive, `uEnemy` primary vtable RVA + nearest-distance pairing replaces raw slot indexing, stage/area guards prevent cross-area teleports, HUD displays remote HP/`[DOWN]` + Riftstone 2-pawn reminder (hire 2 support pawns so both remote players appear in 3P/4P!), and `dd1_coop_crash.dmp` auto-captures any fatal exception.
-  - **Opt-In DD1 Flags (`dd1_coop_config.json`)**: `nativeMotionWrites`, `nativeAppearanceWrites`, `enemySyncEnabled`, and `combatSyncEnabled` default to `false` for maximum stability and can be enabled individually for testing.
-- **Known Live-Playtest Items Remaining for Multi-Account Steam Testing**:
-  - Verify wild-combat reward balance (host XP/DCP hook duplication, guest killing-blow XP, parked Main Pawn credit H3, cash item value vs count, and native Wwise pawn voice playback) across two real Steam accounts.
+  - **Animation Freeze/Stutter Eliminated (`531/538` -> `0/1189` hard seeks!)**: Fixed native `via.motion.TreeLayer` float setters (`set_Frame`, `set_Speed`, `set_BlendRate`, `changeMotion` 3/6-arg, `set_SpeedType`, `set_TargetMoveAngleDeg`, `setHpValue`) to use typed direct `m->get_function` calls with exact parameter, type, and VM-exception guards instead of `REMethodDefinition::invoke` (which previously failed to preserve XMM float args). Verified continuous 60 FPS playback live (`mot=0`: `57.29 -> 151.81`, `mot=1`: `2.99 -> 800.00`, `bankHitRate: 100%`, `poseJitterCm: 0`).
+  - **Blended Clip Transitions & Puppet Physics**: Added 6-arg blended `TreeLayer::changeMotion` (`CrossFade`/`Smooth`), `Motion::hasMotion` check, `get_Loop()` modular sync, 130 ms upper-body blend fade-out, `RootPlayMode::None` suppression, `CharacterController` suppression/restore, and 250 ms `locomotionFallback` hysteresis.
+  - **Live Nameplate Fix**: Fixed `dd2_coop_ui.lua` `livePosition()` to resolve bound co-op pawns from `PawnManager::get_PawnCharacterList()` (`getPartyPawn(app.CharacterID,System.Boolean)` returned `nil` in REFramework Lua), with `getPartyPawn` fallback and one-time `log.info` diagnostics. Visually verified `Epicguy (Mirror) (Lv.16)` + green HP bar above P2 in-game.
+- **Dragon's Dogma: Dark Arisen (Experimental Sync / Stability)**:
+  - **Live Appearance Profile Fix**: Updated `DD1P` slot validation to accept DDDA's real packed `(slotTag << 24) | uint16_t itemId` format (`0x04000192`, `0x050003EB`, etc., improving live runs from `0/2` to `2/2` applied, `0` rejected).
+  - **Exact `uModel::findMotion` / `rMotionList::getMotion` Check**: Replaced the incorrect `+0x134/+0x138` per-clip sequence table check with `DDDA.exe`'s real 16-bank lookup (`+0xDD4` -> `+0x60` -> `+6` `clipCount` -> `+(8 + clip*4)`), plus a `cMotion::setMotionNo` MinHook detour and pre/post pose writes (`avgTickUs: 82`, `0` crashes, `0` save mismatches).
+  - **Opt-In DD1 Flags Remain Off by Default**: `nativeMotionWrites`, `nativeAppearanceWrites`, `enemySyncEnabled`, and `combatSyncEnabled` default to `false` (note: live DD1 native motion is still experimental and not visually complete — MT Framework overwrites `uModel + 0x384` inline inside `uCmc::slot8`).
+- **Known Live-Playtest Caveats for `v0.3.1-alpha`**:
+  - **DD2 enemy combat sync is experimental**: fixing the float ABI likely enables `setHpValue` properly for the first time, so synced kills/XP credit are live but not yet verified against wild enemies (keep save backups!).
+  - **DD1 native motion is experimental**: opt-in flag passes validation and runs without crashes, but the engine still overwrites `uModel + 0x384` inline in `uCmc::slot8`.
+  - Verify wild-combat XP/DCP split, guest killing-blow credit, cash item value vs count, and native Wwise pawn voice playback across two real Steam accounts.
+
+### Previous Release (`v0.3.0-alpha`, `modVersion = 2`)
+
+- **Dragon's Dogma 2**: Real identity & 60 FPS nameplates, transient `"DD2M"` visual swap (`PartSwapper::restore`), host-authoritative combat/loot/XP hooks (`10/10` save/Rift + `8/8` gameplay hooks), host dialogue listen-in, visual-only world time/weather sync, `warp_to_host`.
+- **Dragon's Dogma: Dark Arisen**: Eliminated per-tick `VirtualQuery` storm/stutter (`~89–118 µs` avg tick), post-`uCmc::slot8` pose override, `uEnemy` primary vtable RVA + distance pairing, `dd1_coop_crash.dmp` capture.
 
 ## Quick Install & Uninstall
 

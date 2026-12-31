@@ -5,6 +5,7 @@
 #include <MinHook.h>
 #include <atomic>
 #include <bit>
+#include <cmath>
 #include <intrin.h>
 #include <vector>
 
@@ -13,11 +14,48 @@ namespace {
 using Word = std::uintptr_t;
 using Counter = std::atomic<std::uint64_t>;
 Counter saveObserveCount_{}, riftObserveCount_{}, blockedRiftUploads_{}, aiSuppressedTicks_{}, steamCallbackTicks_{};
+Counter motionDetourHits_{}, motionOverwrites_{}, motionWrites_{};
+std::atomic<std::uint64_t> poseJitterCmBits_{};
+std::atomic<bool> hasPoseJitter_{};
 std::atomic<bool> hooksArmed_{}, steamHookArmed_{}, riftUploadsBlocked_{};
 std::atomic<ddcoop::SaveMode> saveMode_{ddcoop::SaveMode::VanillaSinglePlayer};
 std::atomic<Word> suppressedMain_{};
 SRWLOCK poseLock = SRWLOCK_INIT;
 std::array<PuppetPoseOverride, 2> overrides{};
+struct ActivePuppetContext {
+    unsigned index{};
+    PuppetPoseOverride pose{};
+    Word motionPtr{};
+    bool bound{};
+};
+thread_local ActivePuppetContext activePuppet{};
+struct ActivePuppetGuard {
+    ActivePuppetContext prev;
+    explicit ActivePuppetGuard(const ActivePuppetContext& next) noexcept : prev(activePuppet) {
+        activePuppet = next;
+    }
+    ~ActivePuppetGuard() { activePuppet = prev; }
+};
+
+void updatePoseJitterCm(double driftCm) noexcept {
+    if (!std::isfinite(driftCm) || driftCm < 0.0) return;
+    constexpr double kAlpha = 0.2;
+    if (!hasPoseJitter_.exchange(true, std::memory_order_acq_rel)) {
+        poseJitterCmBits_.store(std::bit_cast<std::uint64_t>(driftCm), std::memory_order_release);
+        return;
+    }
+    auto expected = poseJitterCmBits_.load(std::memory_order_acquire);
+    for (;;) {
+        const double prev = std::bit_cast<double>(expected);
+        const double next = prev * (1.0 - kAlpha) + driftCm * kAlpha;
+        const auto desired = std::bit_cast<std::uint64_t>(next);
+        if (poseJitterCmBits_.compare_exchange_weak(expected, desired,
+                                                    std::memory_order_acq_rel,
+                                                    std::memory_order_acquire)) {
+            break;
+        }
+    }
+}
 std::atomic<DWORD> gameThreadId_{};
 std::atomic<bool> ticking_{};
 std::atomic<unsigned> saveWriteInProgress_{};
@@ -38,7 +76,7 @@ struct Target {
         return std::bit_cast<Fn>(routing == Routing::Restored ? entry : trampoline);
     }
 };
-Target save, upload, payload, update, keyboardUpdate, steam;
+Target save, upload, payload, update, keyboardUpdate, setMotionNo, steam;
 struct Invocation {
     Invocation() noexcept { ++inFlight; }
     ~Invocation() { --inFlight; }
@@ -114,6 +152,7 @@ bool blockRift(const char* site) noexcept {
 }
 
 using Method = void (__thiscall*)(void*);
+using SetMotionNoFn = void (__thiscall*)(void*, std::uint16_t);
 void __fastcall uploadDetour(void* self, void*) noexcept {
     Invocation call;
     if (!blockRift("task")) upload.original<Method>()(self);
@@ -123,6 +162,27 @@ void __fastcall uploadDetour(void* self, void*) noexcept {
 void __stdcall payloadDetour(void* data) noexcept {
     Invocation call;
     if (!blockRift("payload")) payload.original<void (__stdcall*)(void*)>()(data);
+}
+
+// cMotion::setMotionNo at VA 0x010570B0 (RVA 0x00C570B0): __thiscall, ECX=cMotion*,
+// 16-bit motionNo at [esp+4], callee cleans 4 bytes (C2 04 00 / ret 4).
+// __fastcall(void* self, void* edx, uint16_t) matches ECX + [esp+4] + ret 4.
+void __fastcall setMotionNoDetour(void* self, void*, std::uint16_t motionNo) noexcept {
+    Invocation call;
+    const auto& ctx = activePuppet;
+    if (ctx.bound && ctx.pose.applyMotion && ctx.pose.motionNo != 0 &&
+        self && reinterpret_cast<Word>(self) == ctx.motionPtr &&
+        routing == Routing::Active &&
+        saveMode_ == ddcoop::SaveMode::CoopIndividualSanitized &&
+        !isSaveWriteInProgress()) {
+        if (validateSupportMotion(ctx.index, ctx.pose.actor, ctx.pose.motionNo)) {
+            ++motionDetourHits_;
+            ++motionWrites_;
+            setMotionNo.original<SetMotionNoFn>()(self, ctx.pose.motionNo);
+            return;
+        }
+    }
+    setMotionNo.original<SetMotionNoFn>()(self, motionNo);
 }
 
 void __fastcall updateDetour(void* self, void*) noexcept {
@@ -135,19 +195,93 @@ void __fastcall updateDetour(void* self, void*) noexcept {
         ++aiSuppressedTicks_;
         return;
     }
+
+    // Copy matching override under shared lock and release immediately; never hold a lock across update.original().
+    ActivePuppetContext ctx{};
+    if (self && active() && !isSaveWriteInProgress()) {
+        AcquireSRWLockShared(&poseLock);
+        for (unsigned i = 0; i < overrides.size(); ++i) {
+            const auto& pose = overrides[i];
+            if (pose.active && pose.actor == actor) {
+                ctx.index = i;
+                ctx.pose = pose;
+                ctx.motionPtr = actor + motionOffset;
+                ctx.bound = true;
+                break;
+            }
+        }
+        ReleaseSRWLockShared(&poseLock);
+    }
+
+    ActivePuppetGuard guard(ctx);
+
+    // Pre-update pose & motion enforcement so native skeleton update uses remote position, rotation and motion.
+    bool preMotionValid = false;
+    std::uint16_t beforeMotionNo{};
+    if (ctx.bound && active() && !isSaveWriteInProgress()) {
+        writeSupportPose(ctx.index, actor, ctx.pose.pos, ctx.pose.rot);
+        if (ctx.pose.applyMotion && ctx.pose.motionNo != 0) {
+            std::uint16_t curMotion{};
+            if (readSupportMotionNo(ctx.index, actor, curMotion)) {
+                if (curMotion != ctx.pose.motionNo) {
+                    if (validateSupportMotion(ctx.index, actor, ctx.pose.motionNo) &&
+                        setMotionNo.entry && setMotionNo.trampoline) {
+                        setMotionNo.original<SetMotionNoFn>()(
+                            reinterpret_cast<void*>(ctx.motionPtr), ctx.pose.motionNo);
+                        ++motionWrites_;
+                        if (readSupportMotionNo(ctx.index, actor, curMotion) && curMotion == ctx.pose.motionNo) {
+                            beforeMotionNo = curMotion;
+                            preMotionValid = true;
+                        }
+                    }
+                } else {
+                    beforeMotionNo = curMotion;
+                    preMotionValid = true;
+                }
+            }
+        }
+    }
+
     // The native update owns model, skeleton, lighting and lifetime propagation.
     // Never hold a lock across it. A concurrent unbind must win before we write.
     update.original<Method>()(self);
     if (!self || !active() || isSaveWriteInProgress()) return;
+
+    PuppetPoseOverride postPose{};
+    unsigned postIndex{};
+    bool postBound = false;
     AcquireSRWLockShared(&poseLock);
     for (unsigned i = 0; i < overrides.size(); ++i) {
         const auto& pose = overrides[i];
         if (pose.active && pose.actor == actor && active()) {
-            writeSupportPose(i, actor, pose.pos, pose.rot);
+            postIndex = i;
+            postPose = pose;
+            postBound = true;
             break;
         }
     }
     ReleaseSRWLockShared(&poseLock);
+
+    if (!postBound || !active() || isSaveWriteInProgress()) return;
+
+    ddcoop::Vec3 actualPos{};
+    if (readSupportPos(postIndex, actor, actualPos)) {
+        const double dx = static_cast<double>(actualPos.x) - static_cast<double>(postPose.pos.x);
+        const double dy = static_cast<double>(actualPos.y) - static_cast<double>(postPose.pos.y);
+        const double dz = static_cast<double>(actualPos.z) - static_cast<double>(postPose.pos.z);
+        const double driftCm = std::sqrt(dx * dx + dy * dy + dz * dz) * 100.0;
+        if (std::isfinite(driftCm)) updatePoseJitterCm(driftCm);
+    }
+
+    writeSupportPose(postIndex, actor, postPose.pos, postPose.rot);
+
+    if (postPose.applyMotion && postPose.motionNo != 0 && preMotionValid) {
+        std::uint16_t afterMotion{};
+        if (readSupportMotionNo(postIndex, actor, afterMotion) &&
+            afterMotion != beforeMotionNo && afterMotion != postPose.motionNo) {
+            ++motionOverwrites_;
+        }
+    }
 }
 
 void __fastcall keyboardUpdateDetour(void* self, void*) noexcept {
@@ -189,7 +323,7 @@ void __cdecl steamDetour() noexcept {
 }
 
 bool installEntries(HookManager& hooks, const Log& log, Dd1CoopRuntime& owner,
-                    const std::array<void*, 5>& entries) noexcept {
+                    const std::array<void*, 6>& entries) noexcept {
     runtime = &owner;
     logger = &log;
     const auto install = [&](Target& target, size_t index, auto detour) {
@@ -198,7 +332,8 @@ bool installEntries(HookManager& hooks, const Log& log, Dd1CoopRuntime& owner,
     };
     if (!install(save, 0, &saveDetour) || !install(upload, 1, &uploadDetour) ||
         !install(payload, 2, &payloadDetour) || !install(update, 3, &updateDetour) ||
-        !install(keyboardUpdate, 4, &keyboardUpdateDetour)) {
+        !install(keyboardUpdate, 4, &keyboardUpdateDetour) ||
+        !install(setMotionNo, 5, &setMotionNoDetour)) {
         log.write("WARN phase2 hook install failed, rolling back");
         disableAndDrain();
         return false;
@@ -211,10 +346,10 @@ bool installEntries(HookManager& hooks, const Log& log, Dd1CoopRuntime& owner,
 
 #ifdef DD1_SIG_TEST
 bool installFixtures(HookManager& hooks, const Log& log, Dd1CoopRuntime& owner,
-                     const std::array<void*, 6>& entries) {
+                     const std::array<void*, 7>& entries) {
     if (!hooks.initialize() || !installEntries(hooks, log, owner,
-            {entries[0], entries[1], entries[2], entries[3], entries[4]})) return false;
-    steam.entry = entries[5];
+            {entries[0], entries[1], entries[2], entries[3], entries[4], entries[5]})) return false;
+    steam.entry = entries[6];
     steamHookArmed_ = hooks.install(steam.entry, std::bit_cast<void*>(&steamDetour), &steam.trampoline);
     return steamHookArmed_;
 }
@@ -260,9 +395,10 @@ bool installPhase2Hooks(HookManager& hooks, Word base, const Log& log, Dd1CoopRu
         log.write("WARN phase2 initialization failed");
         return false;
     }
-    std::array<void*, 5> entries{};
-    for (size_t i = 0; i < entries.size(); ++i)
+    std::array<void*, 6> entries{};
+    for (size_t i = 0; i < 5; ++i)
         entries[i] = reinterpret_cast<void*>(base + phase2Signatures[i].siteRva);
+    entries[5] = reinterpret_cast<void*>(base + setMotionNoRva);
     if (!installEntries(hooks, log, owner, entries)) return false;
     tryInstallSteamCallbackHook(hooks, log);
     return true;
@@ -335,9 +471,13 @@ void clearPuppetPoses() noexcept {
     AcquireSRWLockExclusive(&poseLock);
     overrides = {};
     ReleaseSRWLockExclusive(&poseLock);
+    hasPoseJitter_.store(false, std::memory_order_release);
+    poseJitterCmBits_.store(0, std::memory_order_release);
 }
 Telemetry telemetry() noexcept {
     return {hooksArmed_, steamHookArmed_, isSaveWriteInProgress(), riftUploadsBlocked_, saveMode_, gameThreadId_,
-            saveObserveCount_, riftObserveCount_, blockedRiftUploads_, aiSuppressedTicks_, steamCallbackTicks_};
+            saveObserveCount_, riftObserveCount_, blockedRiftUploads_, aiSuppressedTicks_, steamCallbackTicks_,
+            motionDetourHits_, motionOverwrites_, motionWrites_,
+            std::bit_cast<double>(poseJitterCmBits_.load(std::memory_order_acquire))};
 }
 } // namespace dd1::dd1_hooks

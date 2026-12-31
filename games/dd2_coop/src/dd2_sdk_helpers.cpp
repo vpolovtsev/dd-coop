@@ -134,7 +134,11 @@ struct GameMethods {
     Method getItem{}, itemData{}, getEnable{};
     Method pawnWarp{}, moveTarget{}, currentTargetMovePos{}, activeOrder{}, setActiveOrder{}, updateActiveOrder{};
     std::optional<uint32_t> comeOrder;
-    Method motion{}, layer{}, motionId{}, bankId{}, layerCount{}, banks{}, frame{}, speed{}, endFrame{}, change{}, setFrame{}, setSpeed{}, climb{}, climbOrStand{}, comeback{};
+    Method motion{}, layer{}, motionId{}, bankId{}, layerCount{}, hasMotion{}, frame{}, speed{}, endFrame{};
+    Method change{}, changeBlended{}, setFrame{}, setSpeed{}, loop{}, running{}, blend{}, setBlend{};
+    Method stopUpdate{}, interp{}, componentEnabled{};
+    Method rootMotion{}, setRootMotion{}, climb{}, climbOrStand{}, comeback{};
+    std::optional<uint32_t> blendMode, blendCurve, rootOff;
     Method activeQuests{}, questResult{}, clearCount{}, questCount{}, questItem{};
     Method playing{}, inGame{}, title{}, flowPhase{}, titleEnvComplete{};
     Method uiTitleUpdate{}, uiTitleLatest{}, uiTitleSetFlow{};
@@ -187,6 +191,57 @@ std::optional<float> readNonNeg(Method method, Object self) {
     if (value && *value >= 0.0f) return value;
     return std::nullopt;
 }
+
+template <typename Fn, typename... Args>
+bool invokeDirectVoid(Method method, Object self, unsigned expectedParams, const char* errTag, Args... args) {
+    if (!self || !method) return false;
+    const auto* m = api().method;
+    if (!onUpdate() || !api().functions->get_vm_context || !m->get_function || m->is_static(method) ||
+        m->get_num_params(method) != expectedParams || !instanceOf(self, m->get_declaring_type(method))) {
+        return false;
+    }
+    const auto fn = reinterpret_cast<Fn>(m->get_function(method));
+    const auto vm = api().functions->get_vm_context();
+    const auto hasException = api().vm_context->has_exception;
+    if (!fn || !vm || !hasException || hasException(vm)) return false;
+    fn(vm, self, args...);
+    if (hasException(vm)) {
+        static std::atomic_flag logged;
+        if (!logged.test_and_set()) logLine(errTag);
+        return false;
+    }
+    return true;
+}
+
+bool writeFloat(Method method, Object self, float value) {
+    if (!std::isfinite(value)) return false;
+    using Fn = void (*)(REFrameworkVMContextHandle, Object, float);
+    return invokeDirectVoid<Fn>(method, self, 1, "error=dd2_float_setter_exception", value);
+}
+
+bool writeFloatBool(Method method, Object self, float a, bool b) {
+    if (!std::isfinite(a)) return false;
+    using Fn = void (*)(REFrameworkVMContextHandle, Object, float, bool);
+    return invokeDirectVoid<Fn>(method, self, 2, "error=dd2_float_bool_setter_exception", a, b);
+}
+
+bool callChangeMotionBlended(Method method, Object self, uint32_t bank, uint32_t mot, float startFrame,
+                             float interpFrame, uint32_t mode, uint32_t curve) {
+    if (!std::isfinite(startFrame) || !std::isfinite(interpFrame)) return false;
+    using Fn = void (*)(REFrameworkVMContextHandle, Object, uint32_t, uint32_t, float, float, uint32_t, uint32_t);
+    return invokeDirectVoid<Fn>(method, self, 6, "error=dd2_change_motion_blended_exception",
+                                bank, mot, startFrame, interpFrame, mode, curve);
+}
+
+bool callChangeMotionSimple(Method method, Object self, uint32_t bank, uint32_t mot, float startFrame) {
+    if (!std::isfinite(startFrame)) return false;
+    using Fn = void (*)(REFrameworkVMContextHandle, Object, uint32_t, uint32_t, float);
+    return invokeDirectVoid<Fn>(method, self, 3, "error=dd2_change_motion_simple_exception",
+                                bank, mot, startFrame);
+}
+
+uint32_t seekLogCount{};
+uint32_t changeLogCount{};
 
 bool validRotation(Quat q) {
     const auto norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
@@ -305,6 +360,38 @@ bool isSaveDataManagerBusy() {
     return read<uint8_t>(busy, manager).value_or(1) != 0;
 }
 
+namespace {
+std::vector<REFrameworkFieldHandle> fieldsOf(Type type);
+
+// The signature dump does not specify literal values. Only accept named constants
+// of the exact enum type, including zero-valued literals.
+std::optional<uint32_t> enumLiteral(const char* name, std::initializer_list<const char*> choices) {
+    const auto type = findType(name);
+    const auto* fields = api().field;
+    if (!type || !api().type_definition->is_enum(type) || !fields || !fields->get_init_data ||
+        !fields->is_literal || !fields->is_static || !fields->get_type || !fields->get_name) return {};
+    const auto size = api().type_definition->get_valuetype_size(type);
+    if (size != 1 && size != 2 && size != 4) return {};
+    const auto literals = fieldsOf(type);
+    for (auto choice : choices) {
+        for (auto field : literals) {
+            if (!field || !fields->is_static(field) || !fields->is_literal(field) ||
+                fields->get_type(field) != type) continue;
+            const auto label = fields->get_name(field);
+            if (!label || _stricmp(label, choice) != 0) continue;
+            const auto data = fields->get_init_data(field);
+            if (!data) continue;
+            uint32_t value{};
+            std::memcpy(&value, data, size);
+            logLine(std::format("event=dd2_motion_enum type={} literal={} value={}", name, label, value));
+            return value;
+        }
+    }
+    logLine(std::format("event=dd2_motion_enum type={} literal=unresolved", name));
+    return {};
+}
+} // namespace
+
 void verifyTransformMethods() {
     const auto check = [](const char* owner, const char* signature, const char* result, bool isStatic = false) {
         const auto method = isStatic ? resolve(findType(owner), signature, result, true)
@@ -374,14 +461,28 @@ void verifyTransformMethods() {
     if (!enum32("app.LocomotionAction.EnumStep")) game.step = nullptr;
     constexpr auto layerType = "via.motion.TreeLayer";
     game.layerCount = check("via.motion.Motion", "getLayerCount()", "System.UInt32");
-    game.banks = check("via.motion.Motion", "get_MotionBankIDTbl()", "System.UInt32[]");
+    game.hasMotion = check("via.motion.Motion", "hasMotion(System.UInt32,System.UInt32)", "System.Boolean");
+    game.rootMotion = check("via.motion.Motion", "get_RootMotion()", "via.motion.RootPlayMode");
+    game.setRootMotion = check("via.motion.Motion", "set_RootMotion(via.motion.RootPlayMode)", "System.Void");
+    game.rootOff = enumLiteral("via.motion.RootPlayMode", {"None", "Off", "Disabled", "Disable", "Ignore"});
     game.frame = check(layerType, "get_Frame()", "System.Single");
     game.speed = check(layerType, "get_Speed()", "System.Single");
     game.endFrame = check(layerType, "get_EndFrame()", "System.Single");
     game.change = check(layerType, "changeMotion(System.UInt32,System.UInt32,System.Single)", "System.Void");
-    check(layerType, "changeMotion(System.UInt32,System.UInt32,System.Single,System.Single,via.motion.InterpolationMode,via.motion.InterpolationCurve)", "System.Void");
+    game.changeBlended = check(layerType, "changeMotion(System.UInt32,System.UInt32,System.Single,System.Single,via.motion.InterpolationMode,via.motion.InterpolationCurve)", "System.Void");
+    game.blendMode = enumLiteral("via.motion.InterpolationMode",
+                                 {"Normal", "CrossFade", "Blend", "Standard", "Default", "Linear", "Lerp"});
+    game.blendCurve = enumLiteral("via.motion.InterpolationCurve",
+                                  {"Smooth", "EaseInOut", "Linear", "Normal", "Default"});
+    game.loop = check(layerType, "get_Loop()", "System.Boolean");
+    game.running = check(layerType, "get_Running()", "System.Boolean");
+    game.blend = check(layerType, "get_BlendRate()", "System.Single");
+    game.setBlend = check(layerType, "set_BlendRate(System.Single)", "System.Void");
     game.setFrame = check(layerType, "set_Frame(System.Single)", "System.Void");
     game.setSpeed = check(layerType, "set_Speed(System.Single)", "System.Void");
+    game.stopUpdate = check(layerType, "get_StopUpdate()", "System.Boolean");
+    game.interp = check(layerType, "get_Interpolating()", "System.Boolean");
+    game.componentEnabled = check("via.Component", "get_Enabled()", "System.Boolean");
     check("app.ActionManager", "clear(System.UInt32)", "System.Void");
     check("app.LocomotionController", "set_DiscreteSpeedType(app.LocomotionSpeedTypeEnum)", "System.Void");
     game.motion = check("app.Character", "get_Motion()", "via.motion.Motion");
@@ -920,10 +1021,7 @@ bool setEnemyHp(Object enemy, float hp) {
     const auto maxHp = sampleTransform(enemy).maxHp;
     if (!(maxHp > 0.0f && hp <= maxHp)) return false;
     const auto hit = read<Object>(game.hit, enemy).value_or(nullptr);
-    // REFramework takes the float bits in a pointer-sized argument slot.
-    void* args[]{reinterpret_cast<void*>(static_cast<uintptr_t>(std::bit_cast<uint32_t>(hp))), nullptr};
-    reframework::InvokeRet ignored{};
-    return invokeMethod(game.setHp, hit, ignored, args);
+    return writeFloatBool(game.setHp, hit, hp, false);
 }
 
 NativeRewardResult addExpAndJobPoint(uint32_t charaId, int32_t xp, int32_t dcp) {
@@ -1009,74 +1107,173 @@ Object treeLayer(Object motion, uint32_t index) {
     return read<Object>(game.layer, motion, args).value_or(nullptr);
 }
 
-bool loadedBank(Object character, Object motion, uint32_t bank, MotionBanks& cache) {
-    const auto owner = reinterpret_cast<uintptr_t>(character);
-    const auto generation = reinterpret_cast<uintptr_t>(motion);
-    if (owner != cache.character || generation != cache.motion || frameMs >= cache.refreshAt) {
-        cache = {owner, generation, frameMs + 1000, {}};
-        const auto table = read<Object>(game.banks, motion).value_or(nullptr);
-        const auto array = findType("System.UInt32[]");
-        const auto* objects = api().managed_object;
-        if (!instanceOf(table, array) || objects->get_vm_obj_type(table) != REFRAMEWORK_VM_OBJ_TYPE_ARRAY) return false;
-        // Measure the array header for this VM, including the stride of unboxed UInt32.
-        static const size_t header = [array, objects]() -> size_t {
-            const auto element = findType("System.UInt32");
-            const auto create = api().functions->create_managed_array;
-            if (!element || !create || api().type_definition->get_valuetype_size(element) != 4) return 0;
-            const auto empty = create(element, 0);
-            const auto pair = create(element, 2);
-            if (!instanceOf(empty, array) || !instanceOf(pair, array)) return 0;
-            const auto size = objects->get_size(empty);
-            return objects->get_size(pair) == size + 8 ? size : 0;
-        }();
-        const auto size = objects->get_size(table);
-        if (!header || size <= header || size - header > 16384 || (size - header) % 4) return false;
-        cache.ids.resize((size - header) / 4);
-        std::memcpy(cache.ids.data(), reinterpret_cast<const std::byte*>(table) + header, size - header);
+bool writeScalar(Method method, Object self, void* value) {
+    reframework::InvokeRet out{};
+    void* args[]{value};
+    return invokeMethod(method, self, out, args);
+}
+
+void updateUpperBlend(Object layer, MotionOverrides& state, bool active) {
+    const auto identity = reinterpret_cast<uintptr_t>(layer);
+    if (identity != state.upperLayer) {
+        state.upperLayer = identity;
+        state.upperBlend.reset();
     }
-    return std::ranges::find(cache.ids, bank) != cache.ids.end();
+    if (active) {
+        if (state.upperBlend && writeFloat(game.setBlend, layer, *state.upperBlend))
+            state.upperBlend.reset();
+        return;
+    }
+    if (!game.setBlend) return;
+    if (!state.upperBlend) {
+        state.upperBlend = readNonNeg(game.blend, layer);
+        if (!state.upperBlend) return;
+        state.releaseStartMs = frameMs;
+    }
+    const float fraction = std::min(1.0f, static_cast<float>(frameMs - state.releaseStartMs) / 130.0f);
+    writeFloat(game.setBlend, layer, *state.upperBlend * (1.0f - fraction));
+}
+
+bool changeMotion(Object layer, const MotionSample& sample, Playback playback) {
+    const auto endFrame = readNonNeg(game.endFrame, layer).value_or(0.0f);
+    const bool loop = endFrame > 0.0f && (sample.flags & 2) != 0;
+    const float startFrame = loop ? std::fmod(sample.frame, endFrame)
+                                  : (endFrame > 0.0f ? std::min(sample.frame, endFrame) : sample.frame);
+    if (game.changeBlended && game.blendMode && game.blendCurve) {
+        const float frames = playback == Playback::Action ? 3.5f : 8.0f;
+        if (callChangeMotionBlended(game.changeBlended, layer, sample.bankId, sample.motionId,
+                                    startFrame, frames, *game.blendMode, *game.blendCurve)) return true;
+    }
+    return callChangeMotionSimple(game.change, layer, sample.bankId, sample.motionId, startFrame);
+}
+
+void logMotionDiag(const char* event, Object motion, Object layer, uint32_t index,
+                   const MotionSample& sample, float localBefore, float target, float after,
+                   float endFrame, bool loop, bool ok) {
+    const bool running = read<uint8_t>(game.running, layer).value_or(0) != 0;
+    const float spd = readFloat(game.speed, layer).value_or(-1.0f);
+    const float blend = readNonNeg(game.blend, layer).value_or(-1.0f);
+    const bool stopUpdate = read<uint8_t>(game.stopUpdate, layer).value_or(0) != 0;
+    const bool interp = read<uint8_t>(game.interp, layer).value_or(0) != 0;
+    const bool motionEnabled = read<uint8_t>(game.componentEnabled, motion).value_or(0) != 0;
+    logLine(std::format(
+        "event={} layer={} bank={} mot={} remote={:.2f} local={:.2f} target={:.2f} after={:.2f} end={:.2f} loop={} ok={} running={} speed={:.2f} blend={:.2f} stopUpdate={} interp={} motionEnabled={}",
+        event, index, sample.bankId, sample.motionId, sample.frame, localBefore, target, after,
+        endFrame, loop, ok, running, spd, blend, stopUpdate, interp, motionEnabled));
 }
 } // namespace
+
+void suppressRootMotion(Object character, MotionOverrides& state) {
+    if (!game.rootOff || !game.rootMotion || !game.setRootMotion) return;
+    const auto motion = read<Object>(game.motion, character).value_or(nullptr);
+    if (!motion) return;
+    const auto identity = reinterpret_cast<uintptr_t>(motion);
+    if (state.motion != identity) {
+        state.motion = identity;
+        state.rootMode.reset();
+    }
+    const auto current = read<uint32_t>(game.rootMotion, motion);
+    if (!current || *current == *game.rootOff) return;
+    if (!writeScalar(game.setRootMotion, motion, slot(*game.rootOff))) return;
+    if (!state.rootMode) state.rootMode = current;
+}
+
+void restoreMotionOverrides(Object character, MotionOverrides& state) {
+    if (!state.rootMode && !state.upperBlend) return;
+    const auto motion = read<Object>(game.motion, character).value_or(nullptr);
+    if (!motion) return; // Retain ownership for deferred restoration.
+    if (state.rootMode && (state.motion != reinterpret_cast<uintptr_t>(motion) ||
+        writeScalar(game.setRootMotion, motion, slot(*state.rootMode)))) state.rootMode.reset();
+    if (state.upperBlend) {
+        if (const auto layer = treeLayer(motion, 1)) updateUpperBlend(layer, state, true);
+    }
+}
 
 MotionSample sampleMotionLayer(Object character, uint32_t index) {
     const auto layer = treeLayer(read<Object>(game.motion, character).value_or(nullptr), index);
     if (!layer) return {};
+    if (index && (!read<uint8_t>(game.running, layer).value_or(1) ||
+                  readNonNeg(game.blend, layer).value_or(1.0f) <= 0.001f)) return {};
     const auto id = read<uint32_t>(game.motionId, layer);
     const auto bank = read<uint32_t>(game.bankId, layer);
     const auto frame = readNonNeg(game.frame, layer);
     const auto speed = readFloat(game.speed, layer);
     if (!id || !bank || *id == UINT32_MAX || *bank == UINT32_MAX || !frame || !speed) return {};
-    return {*bank, *id, *frame, *speed, static_cast<uint8_t>(index ? 5 : 1)};
+    const bool loop = read<uint8_t>(game.loop, layer).value_or(0) != 0;
+    return {*bank, *id, *frame, *speed, static_cast<uint8_t>(1 | (loop ? 2 : 0) | (index ? 4 : 0))};
 }
 
-bool applyMotionLayer(Object character, uint32_t index, const MotionSample& sample, MotionBanks& cache) {
-    if (!(sample.flags & 1) || (index && !(sample.flags & 4)) || sample.motionId == UINT32_MAX ||
-        sample.bankId == UINT32_MAX || !std::isfinite(sample.frame) || sample.frame < 0 ||
-        sample.frame > 100000 || !std::isfinite(sample.speed) || std::abs(sample.speed) > 16) return false;
+bool applyMotionLayer(Object character, uint32_t index, const MotionSample& sample, MotionStats& stats,
+                      Playback playback, MotionOverrides* overrides) {
+    const bool active = (sample.flags & 1) && (!index || (sample.flags & 4)) &&
+        sample.motionId != UINT32_MAX && sample.bankId != UINT32_MAX &&
+        std::isfinite(sample.frame) && sample.frame >= 0 && sample.frame <= 100000 &&
+        std::isfinite(sample.speed) && std::abs(sample.speed) <= 16;
+    if (!active && !index) return false;
     const auto motion = read<Object>(game.motion, character).value_or(nullptr);
-    if (!motion || !loadedBank(character, motion, sample.bankId, cache)) return false;
+    if (!motion) return false;
     const auto layer = treeLayer(motion, index);
     if (!layer) return false;
-    reframework::InvokeRet out{};
+    bool available = false;
+    if (active) {
+        void* args[]{slot(sample.bankId), slot(sample.motionId)};
+        ++stats.bankChecks;
+        available = read<uint8_t>(game.hasMotion, motion, args).value_or(0) != 0;
+        if (available) ++stats.bankHits;
+    }
+    if (playback == Playback::Probe) {
+        return available && game.setSpeed && (game.change ||
+            (game.changeBlended && game.blendMode && game.blendCurve));
+    }
+    if (index == 1 && overrides) updateUpperBlend(layer, *overrides, available);
+    if (!available) return false;
+
+    float speed = sample.speed;
     if (read<uint32_t>(game.motionId, layer) != sample.motionId ||
         read<uint32_t>(game.bankId, layer) != sample.bankId) {
-        void* args[]{slot(sample.bankId), slot(sample.motionId), scalar(sample.frame)};
-        if (!invokeMethod(game.change, layer, out, args)) return false;
-    } else if (const auto frame = readNonNeg(game.frame, layer); frame && std::abs(*frame - sample.frame) > 8) {
-        const auto end = readNonNeg(game.endFrame, layer).value_or(sample.frame);
-        void* args[]{scalar(std::min(sample.frame, end))};
-        if (!invokeMethod(game.setFrame, layer, out, args)) return false;
+        const float before = readNonNeg(game.frame, layer).value_or(-1.0f);
+        const bool changed = changeMotion(layer, sample, playback);
+        const bool spdOk = changed && writeFloat(game.setSpeed, layer, speed);
+        if (changeLogCount < 6) {
+            const float after = readNonNeg(game.frame, layer).value_or(-1.0f);
+            const auto endFrame = readNonNeg(game.endFrame, layer).value_or(0.0f);
+            const bool loop = endFrame > 0 && read<uint8_t>(game.loop, layer).value_or(0);
+            logMotionDiag("dd2_motion_change", motion, layer, index, sample, before, sample.frame,
+                          after, endFrame, loop, spdOk);
+            ++changeLogCount;
+        }
+        return spdOk;
+    } else if (playback != Playback::Learned) {
+        // Learned gaits have no remote phase. Let their local loops run freely.
+        if (const auto localFrame = readNonNeg(game.frame, layer)) {
+            const auto endFrame = readNonNeg(game.endFrame, layer).value_or(0.0f);
+            const bool loop = endFrame > 0 && read<uint8_t>(game.loop, layer).value_or(0);
+            const float target = loop ? std::fmod(sample.frame, endFrame) :
+                (endFrame > 0 ? std::min(sample.frame, endFrame) : sample.frame);
+            const float err = loop ? std::remainder(target - *localFrame, endFrame)
+                                   : (target - *localFrame);
+            if (std::abs(err) > 8.0f) {
+                const bool setOk = writeFloat(game.setFrame, layer, target);
+                if (seekLogCount < 12) {
+                    const float after = readNonNeg(game.frame, layer).value_or(-1.0f);
+                    logMotionDiag("dd2_motion_seek", motion, layer, index, sample, *localFrame,
+                                  target, after, endFrame, loop, setOk);
+                    ++seekLogCount;
+                }
+                if (!setOk) return false;
+                ++stats.motionHardSeeks;
+            } else {
+                speed = sample.speed + std::clamp(err * 0.1f, -0.25f, 0.25f);
+            }
+        }
     }
-    void* speed[]{scalar(sample.speed)};
-    return invokeMethod(game.setSpeed, layer, out, speed);
+    return writeFloat(game.setSpeed, layer, speed);
 }
 
 void resetMotionSpeed(Object character, uint32_t index) {
     const auto layer = treeLayer(read<Object>(game.motion, character).value_or(nullptr), index);
     if (!layer) return;
-    reframework::InvokeRet out{};
-    void* speed[]{scalar(1.0f)};
-    invokeMethod(game.setSpeed, layer, out, speed);
+    writeFloat(game.setSpeed, layer, 1.0f);
 }
 
 void applyLocomotion(Object character, const ActorStateSample& state) {
@@ -1090,14 +1287,12 @@ void applyLocomotion(Object character, const ActorStateSample& state) {
     const float angle = speed < 0.1f ? 0 : std::remainder((std::atan2(v.x, v.z) - facing) * 57.29578f, 360.0f);
     // TDB LocomotionSpeedTypeEnum runs from Idle=0 to Dash=3. Interpolate between gaits.
     const float gait = std::clamp(speed / 2.0f, 0.0f, 3.0f);
-    void* speedArg[]{scalar(gait)};
-    void* angleArg[]{scalar(angle)};
     void* weaponArg[]{slot((state.flags & 2u) != 0)};
-    if (!call(ctrl, type, "set_SpeedType(System.Single)", speedArg)) {
+    if (!writeFloat(findMethod(type, "set_SpeedType(System.Single)", "System.Void"), ctrl, gait)) {
         void* discrete[]{slot(static_cast<uint32_t>(std::round(gait)))};
         call(ctrl, type, "set_DiscreteSpeedType(app.LocomotionSpeedTypeEnum)", discrete);
     }
-    call(ctrl, type, "set_TargetMoveAngleDeg(System.Single)", angleArg);
+    writeFloat(findMethod(type, "set_TargetMoveAngleDeg(System.Single)", "System.Void"), ctrl, angle);
     call(ctrl, type, "set_IsDrawWeapon(System.Boolean)", weaponArg);
 }
 
@@ -1476,7 +1671,11 @@ std::optional<std::vector<uint32_t>> readCanonicalPartyIds() {
     return ids;
 }
 
-void clearMotionHistory() { motionHistory.clear(); }
+void clearMotionHistory() {
+    motionHistory.clear();
+    seekLogCount = 0;
+    changeLogCount = 0;
+}
 
 bool isGamePlaying() {
     const bool playing = read<uint8_t>(game.playing, getManagedSingleton(kFlow)).value_or(0) != 0;

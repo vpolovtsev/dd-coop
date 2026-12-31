@@ -345,6 +345,16 @@ bool progress(Word sys, Word record, std::uint32_t& level, std::uint64_t& xp,
     xp = exp;
     return true;
 }
+bool validSupportActor(unsigned index, Word actor) noexcept {
+    // The actor may have been retired by the native call. Recheck the live
+    // slot and class before touching its transform or motion, even on the tick thread.
+    const Word manager = checkedObject(imageBase, 0x014FA4EC, 0x0115F8B8);
+    std::array<Word, 4> actors{};
+    Word table{};
+    return index < 2 && actor && readField(manager, 0x99C, actors) && actors[index + 2] == actor &&
+           actors[0] != actor && actors[1] != actor && actors[3 - index] != actor &&
+           readField(actor, 0, table) && table == imageBase + 0x011E8468;
+}
 } // namespace
 
 void Dd1CoopAdapter::beginFrameCache() noexcept {
@@ -355,15 +365,55 @@ void Dd1CoopAdapter::beginFrameCache() noexcept {
 void Dd1CoopAdapter::endFrameCache() noexcept { frame = {}; }
 
 bool writeSupportPose(unsigned index, Word actor, ddcoop::Vec3 pos, ddcoop::Quat rot) noexcept {
-    // The actor may have been retired by the native call. Recheck the live
-    // slot and class before touching its transform, even on the tick thread.
-    const Word manager = checkedObject(imageBase, 0x014FA4EC, 0x0115F8B8);
-    std::array<Word, 4> actors{};
-    Word table{};
-    return index < 2 && actor && readField(manager, 0x99C, actors) && actors[index + 2] == actor &&
-           actors[0] != actor && actors[1] != actor && actors[3 - index] != actor &&
-           readField(actor, 0, table) && table == imageBase + 0x011E8468 &&
-           !dd1_hooks::isSaveWriteInProgress() && writePose(actor, pos, rot);
+    return validSupportActor(index, actor) && !dd1_hooks::isSaveWriteInProgress() && writePose(actor, pos, rot);
+}
+
+bool readSupportPos(unsigned index, Word actor, ddcoop::Vec3& outPos) noexcept {
+    return validSupportActor(index, actor) && readField(actor, poseOffset, outPos) && finite(outPos);
+}
+
+bool readSupportMotionNo(unsigned index, Word actor, std::uint16_t& outMotionNo) noexcept {
+    MotionFields fields{};
+    if (!validSupportActor(index, actor) || !readMotion(actor, fields)) return false;
+    outMotionNo = fields.number;
+    return true;
+}
+
+// Exact DDDA.exe uModel::findMotion (VA 0x01057640 / RVA 0x00C57640) ->
+// rMotionList::getMotion (VA 0x00E9D310 / RVA 0x00A9D310).
+// mpMotionList[16] lives at uModel + 0xDD4; cMotion + 0x134/+0x138 is the per-clip sequence table.
+constexpr Word mpMotionListOffset = 0xDD4;
+
+bool hasModelMotion(Word actor, std::uint16_t motionNo, Word* outList = nullptr,
+                    std::uint16_t* outCount = nullptr, Word* outData = nullptr) noexcept {
+    if (outList) *outList = 0;
+    if (outCount) *outCount = 0;
+    if (outData) *outData = 0;
+    if (!motionNo || motionNo == 0xFFFFu) return false;
+    const unsigned bank = (static_cast<unsigned>(motionNo) >> 8) & 0xFu;
+    const unsigned clip = static_cast<unsigned>(motionNo) & 0xFFu;
+    Word motionList{}, header{}, wordAt4{}, motionData{};
+    if (!readField(actor, mpMotionListOffset + bank * 4, motionList) || !motionList) return false;
+    if (outList) *outList = motionList;
+    if (!readField(motionList, 0x60, header) || !header) return false;
+    // Read 4-byte-aligned word at +4 (accessible() requires 4-byte alignment); clipCount is u16 at +6.
+    if (!readField(header, 4, wordAt4)) return false;
+    const auto clipCount = static_cast<std::uint16_t>(wordAt4 >> 16);
+    if (outCount) *outCount = clipCount;
+    if (clip >= clipCount) return false;
+    if (!readField(header, 8 + clip * 4, motionData) || !motionData) return false;
+    if (outData) *outData = motionData;
+    return true;
+}
+
+bool validateSupportMotion(unsigned index, Word actor, std::uint16_t motionNo) noexcept {
+    MotionFields fields{};
+    float time{};
+    return !dd1_hooks::isSaveWriteInProgress() && validSupportActor(index, actor) &&
+           readMotion(actor, fields) && hasModelMotion(actor, motionNo) &&
+           readField(actor, motionOffset + 0x40, time) && std::isfinite(time) &&
+           accessible(actor, motionOffset + 4, sizeof(fields), true) &&
+           accessible(actor, motionOffset + 0x44, sizeof(time), true);
 }
 
 bool Dd1CoopAdapter::atSafePoint() const {
@@ -433,9 +483,12 @@ bool Dd1CoopAdapter::applyRemoteProfile(ddcoop::ActorHandle handle, const ddcoop
         PawnMetadata pawn{};
         Appearance before{}, patch{};
         std::memcpy(patch.data(), blob.data() + sizeof(header), sizeof(patch));
-        // M4: Reject obviously out-of-range remote appearance/gear IDs (allowing 0xFFFFFFFF empty sentinel).
-        for (unsigned j = 0; j < patch.size(); ++j)
-            if (patch[j] > 0xFFFFu && patch[j] != UINT32_MAX) return reject("appearance", j, patch[j]);
+        // DDDA appearance/equip slots pack (slotTag << 24) | itemId (e.g. 0x04000192), or 0xFFFFFFFF empty.
+        for (unsigned j = 0; j < patch.size(); ++j) {
+            const std::uint32_t v = patch[j];
+            const bool validSlot = (v == UINT32_MAX) || ((v & 0x00FF0000u) == 0u && (v >> 24) <= 0x1Fu);
+            if (!validSlot) return reject("appearance", j, v);
+        }
         if (!readPawn(capturedSys_, i + 1, pawn) || !readField(capturedSys_, offset, before) ||
             !accessible(capturedSys_, offset, sizeof(patch), true)) return reject("access", i, offset);
         if (!slotMutatedByCoop_[i]) {
@@ -451,6 +504,7 @@ bool Dd1CoopAdapter::applyRemoteProfile(ddcoop::ActorHandle handle, const ddcoop
         }
         profileEdits_[i] = patch;
         slotMutatedByCoop_[i] = true;
+        log_.write("event=dd1_profile_applied handle=%u slot=%u", static_cast<unsigned>(handle), i);
         return true;
     }
     return reject("handle", static_cast<unsigned>(puppets_.size()), static_cast<unsigned>(handle));
@@ -499,6 +553,24 @@ ddcoop::ActorStateSample Dd1CoopAdapter::sampleLocal(ddcoop::NetId id) {
     }
     MotionFields motion{};
     const bool hasMotion = readMotion(actor, motion);
+    if (slot == 0) {
+        static bool loggedPlayerMotion = false;
+        static std::uint16_t loggedLastMot = 0xFFFFu;
+        if (!loggedPlayerMotion || (hasMotion && motion.number != loggedLastMot && motion.number != 0)) {
+            loggedPlayerMotion = true;
+            loggedLastMot = motion.number;
+            Word rawTable{}, count{}, entries{};
+            float time{};
+            readField(actor, motionOffset, rawTable);
+            readField(actor, motionOffset + 0x134, count);
+            readField(actor, motionOffset + 0x138, entries);
+            readField(actor, motionOffset + 0x40, time);
+            log_.write("event=dd1_motion_diag slot=0 has=%u tableRva=0x%08X mot=%u flags=0x%04X count=%u entries=0x%08X time=%.2f",
+                       hasMotion ? 1u : 0u,
+                       rawTable >= imageBase ? (rawTable - imageBase) : rawTable,
+                       motion.number, motion.flags, count, entries, time);
+        }
+    }
     if (actorAt(slot) != actor) return {};
     ddcoop::ActorStateSample result{};
     result.areaId = stageNo();
@@ -533,6 +605,10 @@ ddcoop::ActorStateSample Dd1CoopAdapter::sampleLocal(ddcoop::NetId id) {
     return result;
 }
 
+std::uint64_t Dd1CoopAdapter::liveMotionWrites() const noexcept {
+    return liveMotionWrites_.load(std::memory_order_relaxed) + dd1_hooks::telemetry().motionWrites;
+}
+
 Dd1CoopAdapter::WorldStatus Dd1CoopAdapter::worldStatus() {
     WorldStatus status{};
     status.local = sampleLocal({1, ddcoop::ActorKind::Arisen, 0});
@@ -552,7 +628,7 @@ Dd1CoopAdapter::WorldStatus Dd1CoopAdapter::worldStatus() {
     status.mainPawnParkedLive = mainPawnParkedLive_ && status.mainPawnPresent;
     status.supportPawnsCount = (actorAt(2) ? 1u : 0u) + (actorAt(3) ? 1u : 0u);
     status.liveTransformWrites = liveTransformWrites_;
-    status.liveMotionWrites = liveMotionWrites_;
+    status.liveMotionWrites = liveMotionWrites();
     const auto& extra = puppets_[2];
     status.extraPuppetActive = extra.handle != ddcoop::kInvalidActorHandle;
     status.extraPuppetPos = extra.state.position;
@@ -647,20 +723,35 @@ void Dd1CoopAdapter::applyState(ddcoop::ActorHandle handle, const ddcoop::ActorS
         ++liveTransformWrites_;
         puppet.boundActor = actor;
         puppet.bindingState = BindingState::Bound;
-        dd1_hooks::setPuppetPose(i, {actor, p, sample.rotation, true});
         const auto action = sample.activeActionId;
-        if (!features_.nativeMotionWrites || !action || action > UINT16_MAX ||
-            (actor == puppet.motionActor && action == puppet.lastAppliedMotion)) return;
-        // cMotion::hasMotion (01057110) indexes a 12-byte entry by motion number.
+        const bool applyMotion = features_.nativeMotionWrites && action > 0 && action < 0xFFFFu;
+        dd1_hooks::setPuppetPose(i, {actor, p, sample.rotation, true,
+                                     applyMotion ? static_cast<std::uint16_t>(action) : std::uint16_t{0}, applyMotion});
+        if (!applyMotion || (actor == puppet.motionActor && action == puppet.lastAppliedMotion)) return;
+        // uModel::findMotion (01057640) -> rMotionList::getMotion (00E9D310).
         MotionFields fields{};
-        Word count{}, entries{}, entry{};
+        Word motionList{}, motionData{};
+        std::uint16_t clipCount{};
         float time{};
-        if (!readMotion(actor, fields) || !readField(actor, motionOffset + 0x134, count) || action >= count ||
-            !readField(actor, motionOffset + 0x138, entries) || !readField(entries, action * 12 + 4, entry) || !entry ||
-            !readField(actor, motionOffset + 0x40, time) || !std::isfinite(time) ||
-            !accessible(actor, motionOffset + 4, sizeof(fields), true) ||
-            !accessible(actor, motionOffset + 0x44, sizeof(time), true) ||
-            actorAt(i + 2) != actor || !atSafePoint()) return;
+        const auto motionNo = static_cast<std::uint16_t>(action);
+        const bool hasMot = readMotion(actor, fields);
+        const bool hasClip = hasMot && hasModelMotion(actor, motionNo, &motionList, &clipCount, &motionData);
+        const bool hasTime = hasClip && readField(actor, motionOffset + 0x40, time) && std::isfinite(time);
+        const bool accFields = hasTime && accessible(actor, motionOffset + 4, sizeof(fields), true);
+        const bool accTime = accFields && accessible(actor, motionOffset + 0x44, sizeof(time), true);
+        if (!accTime || actorAt(i + 2) != actor || !atSafePoint()) {
+            static unsigned failLogs = 0;
+            if (failLogs < 8) {
+                ++failLogs;
+                log_.write("event=dd1_motion_validate_fail action=%u bank=%u clip=%u has=%u list=0x%08X clipCount=%u data=0x%08X time=%.2f accFields=%u accTime=%u",
+                           static_cast<unsigned>(motionNo),
+                           (static_cast<unsigned>(motionNo) >> 8) & 0xFu,
+                           static_cast<unsigned>(motionNo) & 0xFFu,
+                           hasMot ? 1u : 0u, motionList, static_cast<unsigned>(clipCount),
+                           motionData, time, accFields ? 1u : 0u, accTime ? 1u : 0u);
+            }
+            return;
+        }
         // setMotionNo (010570B0) preserves existing bits including a latched 0x100.
         fields.number = static_cast<std::uint16_t>(action);
         fields.flags |= 0x0002;
@@ -1125,8 +1216,13 @@ bool Dd1CoopAdapter::applyClimbState(ddcoop::ActorHandle handle, const ddcoop::C
                     unbind(i, actorAt(2 + i) ? BindingState::WaitingForPose : BindingState::MissingSupportPawn);
                     return false;
                 }
-                if (actor == puppet.boundActor)
-                    dd1_hooks::setPuppetPose(i, {actor, position, puppet.state.rotation, true});
+                if (actor == puppet.boundActor) {
+                    const auto action = puppet.state.activeActionId;
+                    const bool applyMotion = features_.nativeMotionWrites && action > 0 && action <= UINT16_MAX;
+                    dd1_hooks::setPuppetPose(i, {actor, position, puppet.state.rotation, true,
+                                                 applyMotion ? static_cast<std::uint16_t>(action) : std::uint16_t{0},
+                                                 applyMotion});
+                }
                 ++liveTransformWrites_;
             }
             puppet.state.position = position;

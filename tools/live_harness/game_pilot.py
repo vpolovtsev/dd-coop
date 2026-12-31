@@ -27,7 +27,7 @@ from typing import Any
 import uuid
 
 import numpy as np
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 import win32api
 import win32con
 import win32gui
@@ -139,6 +139,7 @@ KEY_MAP: dict[str, KeySpec] = {
     "a": KeySpec(vk=ord("A"), scancode=0x1E),
     "s": KeySpec(vk=ord("S"), scancode=0x1F),
     "d": KeySpec(vk=ord("D"), scancode=0x20),
+    "f": KeySpec(vk=ord("F"), scancode=0x21),
     "space": KeySpec(vk=0x20, scancode=0x39),
     "f11": KeySpec(vk=0x7A, scancode=0x57),
     "f4": KeySpec(vk=0x73, scancode=0x3E),
@@ -164,10 +165,16 @@ KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_SCANCODE = 0x0008
 
+MOUSEEVENTF_MOVE = 0x0001
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
 MOUSEEVENTF_RIGHTDOWN = 0x0008
 MOUSEEVENTF_RIGHTUP = 0x0010
+
+MOUSE_BUTTON_EVENTS: dict[str, tuple[int, int]] = {
+    "lmb": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+    "rmb": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+}
 
 ULONG_PTR = ctypes.c_size_t
 
@@ -414,6 +421,10 @@ def detect_secondary_60hz_monitor() -> dict[str, Any]:
             chosen = dict(hz60[0])
         elif non_primary:
             chosen = dict(non_primary[0])
+        elif len(monitors) == 1 and 55 <= int(monitors[0]["refresh_hz"]) <= 65:
+            # Single active 60 Hz display (e.g. LG HDR 4K when the high-refresh monitor is off).
+            chosen = dict(monitors[0])
+            chosen["single_60hz_monitor"] = True
 
     if chosen is None:
         chosen = {
@@ -954,38 +965,157 @@ def send_single_input(inp: INPUT) -> None:
         raise OSError(f"SendInput returned {sent} (expected 1), GetLastError={err}")
 
 
-def send_key_scancode(spec: KeySpec, hold_ms: int) -> None:
+def require_foreground_window(target_hwnd: int) -> None:
+    """Abort immediately if target_hwnd is invalid or not the current foreground window."""
+    if not target_hwnd or not win32gui.IsWindow(target_hwnd):
+        raise RuntimeError(f"Focus guard aborted input: invalid target_hwnd={target_hwnd}")
+    fg_hwnd = int(win32gui.GetForegroundWindow() or 0)
+    if fg_hwnd != int(target_hwnd):
+        raise RuntimeError(
+            f"Focus guard aborted input: GetForegroundWindow()={fg_hwnd} != target_hwnd={target_hwnd}"
+        )
+
+
+def ensure_target_foreground(target_hwnd: int, settle_sec: float = 0.05) -> bool:
+    """Focus target_hwnd and verify GetForegroundWindow() == target_hwnd before sending input."""
+    if not target_hwnd or not win32gui.IsWindow(target_hwnd):
+        raise RuntimeError(f"Focus guard aborted input: invalid target_hwnd={target_hwnd}")
+    focused = focus_window(target_hwnd)
+    if settle_sec > 0:
+        time.sleep(settle_sec)
+    require_foreground_window(target_hwnd)
+    return focused
+
+
+def _send_key_event(spec: KeySpec, key_up: bool) -> None:
+    flags = KEYEVENTF_EXTENDEDKEY if spec.extended else 0
+    if key_up:
+        flags |= KEYEVENTF_KEYUP
+    inp = INPUT(type=INPUT_KEYBOARD)
+    inp._union.ki = KEYBDINPUT(wVk=spec.vk, wScan=spec.scancode, dwFlags=flags, time=0, dwExtraInfo=0)
+    send_single_input(inp)
+
+
+def _send_mouse_button_event(button_token: str, up: bool) -> None:
+    down_flag, up_flag = MOUSE_BUTTON_EVENTS[button_token]
+    inp = INPUT(type=INPUT_MOUSE)
+    inp._union.mi = MOUSEINPUT(
+        dx=0, dy=0, mouseData=0, dwFlags=(up_flag if up else down_flag), time=0, dwExtraInfo=0
+    )
+    send_single_input(inp)
+
+
+def send_key_scancode(spec: KeySpec, hold_ms: int, target_hwnd: int) -> None:
     # Include both wVk and wScan (no KEYEVENTF_SCANCODE override clearing wVk) so
     # both ImGui/REFramework (VK_*) and DirectInput/RE Engine receive the event.
-    base_flags = KEYEVENTF_EXTENDEDKEY if spec.extended else 0
+    require_foreground_window(target_hwnd)
+    pressed = False
+    try:
+        _send_key_event(spec, key_up=False)
+        pressed = True
+        remaining_ms = max(0, int(hold_ms))
+        while remaining_ms > 0:
+            require_foreground_window(target_hwnd)
+            chunk = min(50, remaining_ms)
+            time.sleep(chunk / 1000.0)
+            remaining_ms -= chunk
+    finally:
+        if pressed:
+            try:
+                _send_key_event(spec, key_up=True)
+            except Exception:
+                pass
 
-    down = INPUT(type=INPUT_KEYBOARD)
-    down._union.ki = KEYBDINPUT(wVk=spec.vk, wScan=spec.scancode, dwFlags=base_flags, time=0, dwExtraInfo=0)
-    send_single_input(down)
 
-    time.sleep(max(0, hold_ms) / 1000.0)
+def send_key_combo(specs: list[KeySpec], hold_ms: int, target_hwnd: int) -> None:
+    pressed: list[KeySpec] = []
+    try:
+        for spec in specs:
+            require_foreground_window(target_hwnd)
+            _send_key_event(spec, key_up=False)
+            pressed.append(spec)
+            time.sleep(0.03)
+        remaining_ms = max(0, int(hold_ms))
+        while remaining_ms > 0:
+            require_foreground_window(target_hwnd)
+            chunk = min(50, remaining_ms)
+            time.sleep(chunk / 1000.0)
+            remaining_ms -= chunk
+    finally:
+        for spec in reversed(pressed):
+            try:
+                _send_key_event(spec, key_up=True)
+                time.sleep(0.02)
+            except Exception:
+                pass
 
-    up = INPUT(type=INPUT_KEYBOARD)
-    up._union.ki = KEYBDINPUT(
-        wVk=spec.vk, wScan=spec.scancode, dwFlags=base_flags | KEYEVENTF_KEYUP, time=0, dwExtraInfo=0
-    )
-    send_single_input(up)
+
+def send_mouse_move_relative(
+    dx: int,
+    dy: int,
+    target_hwnd: int,
+    steps: int = 8,
+    step_delay_ms: int = 12,
+) -> None:
+    if steps < 1:
+        raise ValueError(f"--steps must be >= 1, got {steps}")
+    require_foreground_window(target_hwnd)
+    acc_x = 0
+    acc_y = 0
+    for i in range(1, steps + 1):
+        require_foreground_window(target_hwnd)
+        next_x = int(round(dx * i / steps))
+        next_y = int(round(dy * i / steps))
+        step_dx = next_x - acc_x
+        step_dy = next_y - acc_y
+        acc_x = next_x
+        acc_y = next_y
+        if step_dx != 0 or step_dy != 0:
+            mv = INPUT(type=INPUT_MOUSE)
+            mv._union.mi = MOUSEINPUT(
+                dx=step_dx, dy=step_dy, mouseData=0, dwFlags=MOUSEEVENTF_MOVE, time=0, dwExtraInfo=0
+            )
+            send_single_input(mv)
+        if i < steps and step_delay_ms > 0:
+            time.sleep(step_delay_ms / 1000.0)
 
 
-def send_key_combo(specs: list[KeySpec], hold_ms: int) -> None:
-    for spec in specs:
-        flags = KEYEVENTF_EXTENDEDKEY if spec.extended else 0
-        down = INPUT(type=INPUT_KEYBOARD)
-        down._union.ki = KEYBDINPUT(wVk=spec.vk, wScan=spec.scancode, dwFlags=flags, time=0, dwExtraInfo=0)
-        send_single_input(down)
-        time.sleep(0.03)
-    time.sleep(max(0, hold_ms) / 1000.0)
-    for spec in reversed(specs):
-        flags = (KEYEVENTF_EXTENDEDKEY if spec.extended else 0) | KEYEVENTF_KEYUP
-        up = INPUT(type=INPUT_KEYBOARD)
-        up._union.ki = KEYBDINPUT(wVk=spec.vk, wScan=spec.scancode, dwFlags=flags, time=0, dwExtraInfo=0)
-        send_single_input(up)
-        time.sleep(0.03)
+def hold_inputs(tokens: list[str], duration_ms: int, target_hwnd: int) -> None:
+    """Hold overlapping keys (KEY_MAP) and/or mouse buttons (lmb/rmb), always releasing in finally:."""
+    normalized = [t.strip().lower() for t in tokens if t.strip()]
+    if not normalized:
+        raise ValueError("Empty input token list")
+    for tok in normalized:
+        if tok not in KEY_MAP and tok not in MOUSE_BUTTON_EVENTS:
+            raise ValueError(f"Unsupported key/button '{tok}'")
+
+    pressed: list[str] = []
+    try:
+        for tok in normalized:
+            require_foreground_window(target_hwnd)
+            if tok in MOUSE_BUTTON_EVENTS:
+                _send_mouse_button_event(tok, up=False)
+            else:
+                _send_key_event(KEY_MAP[tok], key_up=False)
+            pressed.append(tok)
+            time.sleep(0.015)
+
+        remaining_ms = max(0, int(duration_ms))
+        while remaining_ms > 0:
+            require_foreground_window(target_hwnd)
+            chunk = min(50, remaining_ms)
+            time.sleep(chunk / 1000.0)
+            remaining_ms -= chunk
+    finally:
+        for tok in reversed(pressed):
+            try:
+                if tok in MOUSE_BUTTON_EVENTS:
+                    _send_mouse_button_event(tok, up=True)
+                else:
+                    _send_key_event(KEY_MAP[tok], key_up=True)
+                time.sleep(0.015)
+            except Exception:
+                pass
 
 
 def cmd_send_combo(args: argparse.Namespace) -> int:
@@ -1001,14 +1131,65 @@ def cmd_send_combo(args: argparse.Namespace) -> int:
             return 2
         specs.append(KEY_MAP[p])
     win = require_game_window(cfg)
-    focused = focus_window(win.hwnd)
-    time.sleep(0.08)
-    send_key_combo(specs, args.hold_ms)
+    focused = ensure_target_foreground(win.hwnd, settle_sec=0.08)
+    send_key_combo(specs, args.hold_ms, win.hwnd)
     emit({"ok": True, "game": cfg.name, "hwnd": win.hwnd, "focused": focused, "keys": parts})
     return 0
 
 
-def send_mouse_click(x: int, y: int, button: str) -> None:
+def cmd_move_mouse(args: argparse.Namespace) -> int:
+    cfg = GAMES[args.game]
+    if args.steps < 1:
+        emit({"error": "--steps must be >= 1"})
+        return 2
+    win = require_game_window(cfg)
+    focused = ensure_target_foreground(win.hwnd, settle_sec=0.05)
+    send_mouse_move_relative(args.dx, args.dy, win.hwnd, steps=args.steps)
+    emit(
+        {
+            "ok": True,
+            "game": cfg.name,
+            "hwnd": win.hwnd,
+            "focused": focused,
+            "dx": int(args.dx),
+            "dy": int(args.dy),
+            "steps": int(args.steps),
+        }
+    )
+    return 0
+
+
+def cmd_hold_keys(args: argparse.Namespace) -> int:
+    cfg = GAMES[args.game]
+    parts = [p.strip().lower() for p in args.keys.split("+") if p.strip()]
+    if not parts:
+        emit({"error": "Empty --keys list"})
+        return 2
+    for p in parts:
+        if p not in KEY_MAP and p not in MOUSE_BUTTON_EVENTS:
+            emit({"error": f"Unsupported key/button '{p}'"})
+            return 2
+    if args.duration_ms < 0:
+        emit({"error": "--duration-ms must be >= 0"})
+        return 2
+    win = require_game_window(cfg)
+    focused = ensure_target_foreground(win.hwnd, settle_sec=0.05)
+    hold_inputs(parts, args.duration_ms, win.hwnd)
+    emit(
+        {
+            "ok": True,
+            "game": cfg.name,
+            "hwnd": win.hwnd,
+            "focused": focused,
+            "keys": parts,
+            "duration_ms": int(args.duration_ms),
+        }
+    )
+    return 0
+
+
+def send_mouse_click(x: int, y: int, button: str, target_hwnd: int) -> None:
+    require_foreground_window(target_hwnd)
     if not user32.SetCursorPos(int(x), int(y)):
         err = ctypes.get_last_error()
         raise OSError(f"SetCursorPos({x}, {y}) failed, GetLastError={err}")
@@ -1021,15 +1202,22 @@ def send_mouse_click(x: int, y: int, button: str) -> None:
     else:
         raise ValueError(f"Unsupported mouse button: {button}")
 
-    down = INPUT(type=INPUT_MOUSE)
-    down._union.mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=down_flag, time=0, dwExtraInfo=0)
-    send_single_input(down)
-
-    time.sleep(0.04)
-
-    up = INPUT(type=INPUT_MOUSE)
-    up._union.mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=up_flag, time=0, dwExtraInfo=0)
-    send_single_input(up)
+    require_foreground_window(target_hwnd)
+    pressed = False
+    try:
+        down = INPUT(type=INPUT_MOUSE)
+        down._union.mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=down_flag, time=0, dwExtraInfo=0)
+        send_single_input(down)
+        pressed = True
+        time.sleep(0.04)
+    finally:
+        if pressed:
+            try:
+                up = INPUT(type=INPUT_MOUSE)
+                up._union.mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=up_flag, time=0, dwExtraInfo=0)
+                send_single_input(up)
+            except Exception:
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -1112,19 +1300,32 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def capture_rect_screenshot(rect: list[int] | None, out_path: Path) -> dict[str, Any]:
-    """Capture bbox (or fallback primary screen) to out_path and return metrics."""
-    img = None
-    used_rect = rect
-    if rect and len(rect) == 4 and rect[2] > rect[0] and rect[3] > rect[1]:
-        try:
-            img = ImageGrab.grab(bbox=(rect[0], rect[1], rect[2], rect[3]), all_screens=True)
-        except Exception:
-            img = None
+def capture_rect_screenshot(
+    rect: list[int] | None,
+    out_path: Path,
+    expected_monitor: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Strictly capture bbox to out_path (no primary-screen fallback) and return metrics."""
+    if not rect or len(rect) != 4 or rect[2] <= rect[0] or rect[3] <= rect[1]:
+        raise ValueError(f"Invalid capture rect (no primary-screen fallback): {rect}")
+    r_left, r_top, r_right, r_bottom = int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])
+    if expected_monitor is not None:
+        mx = int(expected_monitor["x"])
+        my = int(expected_monitor["y"])
+        mw = int(expected_monitor.get("width", 0) or 0)
+        mh = int(expected_monitor.get("height", 0) or 0)
+        if mw > 0 and mh > 0:
+            cx = (r_left + r_right) * 0.5
+            cy = (r_top + r_bottom) * 0.5
+            if not (mx <= cx < mx + mw and my <= cy < my + mh):
+                raise RuntimeError(
+                    f"Game window rect {[r_left, r_top, r_right, r_bottom]} is off-target monitor "
+                    f"{expected_monitor.get('device')} ({mx},{my} {mw}x{mh})"
+                )
 
-    if img is None:
-        img = ImageGrab.grab()
-        used_rect = [0, 0, img.width, img.height]
+    img = ImageGrab.grab(bbox=(r_left, r_top, r_right, r_bottom), all_screens=True)
+    if img is None or img.width <= 0 or img.height <= 0:
+        raise RuntimeError(f"ImageGrab.grab failed for rect {[r_left, r_top, r_right, r_bottom]}")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_path, format="PNG")
@@ -1135,8 +1336,127 @@ def capture_rect_screenshot(rect: list[int] | None, out_path: Path) -> dict[str,
         "width": int(img.width),
         "height": int(img.height),
         "mean_luma": mean_luma,
-        "rect": used_rect,
+        "rect": [r_left, r_top, r_right, r_bottom],
     }
+
+
+def _validated_game_capture_rect(
+    win: WindowInfo,
+    require_secondary: bool = True,
+) -> tuple[list[int], dict[str, Any] | None]:
+    if not win.hwnd or not win32gui.IsWindow(win.hwnd) or win32gui.IsIconic(win.hwnd):
+        raise RuntimeError(f"Game window hwnd={win.hwnd} is invalid or minimized")
+    rect = get_window_rect(win.hwnd)
+    if (rect[2] - rect[0]) < 64 or (rect[3] - rect[1]) < 64:
+        raise RuntimeError(f"Game window rect too small or invalid: {rect}")
+    expected_mon: dict[str, Any] | None = None
+    if require_secondary:
+        mon = detect_secondary_60hz_monitor()
+        if not mon.get("fallback"):
+            expected_mon = mon
+            mx = int(mon["x"])
+            my = int(mon["y"])
+            mw = int(mon.get("width", 0) or 0)
+            mh = int(mon.get("height", 0) or 0)
+            if mw > 0 and mh > 0:
+                cx = (rect[0] + rect[2]) * 0.5
+                cy = (rect[1] + rect[3]) * 0.5
+                if not (mx <= cx < mx + mw and my <= cy < my + mh):
+                    raise RuntimeError(
+                        f"Game window rect {rect} is off-target secondary monitor {mon.get('device')} ({mx},{my} {mw}x{mh})"
+                    )
+    return rect, expected_mon
+
+
+def burst_capture_window(
+    cfg: GameConfig,
+    out_dir: Path,
+    count: int = 8,
+    interval_ms: int = 300,
+    max_width: int = 1280,
+    require_secondary: bool = True,
+    start_index: int = 1,
+    tag: str = "",
+) -> dict[str, Any]:
+    """Capture a burst of timestamped, crisply resized JPEGs strictly from the game window rect."""
+    if count < 1:
+        raise ValueError(f"--count must be >= 1, got {count}")
+    if interval_ms < 0:
+        raise ValueError(f"--interval-ms must be >= 0, got {interval_ms}")
+    if max_width < 0:
+        raise ValueError(f"--max-width must be >= 0, got {max_width}")
+
+    win = require_game_window(cfg)
+    rect, expected_mon = _validated_game_capture_rect(
+        win, require_secondary=require_secondary
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    resample = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS
+    frames: list[dict[str, Any]] = []
+    t0 = time.monotonic()
+
+    for idx in range(count):
+        seq = start_index + idx
+        cur_win = find_game_window(find_pids_by_exe(cfg.exe_name)) or win
+        rect, expected_mon = _validated_game_capture_rect(cur_win, require_secondary=require_secondary)
+        img = ImageGrab.grab(bbox=(rect[0], rect[1], rect[2], rect[3]), all_screens=True)
+        if img is None or img.width <= 0 or img.height <= 0:
+            raise RuntimeError(f"ImageGrab.grab failed on burst frame {seq} for rect {rect}")
+        if max_width > 0 and img.width > max_width:
+            new_h = max(1, int(round(img.height * (max_width / float(img.width)))))
+            img = img.resize((max_width, new_h), resample=resample)
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        ts_epoch_ms = int(time.time() * 1000)
+        elapsed_ms = int(round((time.monotonic() - t0) * 1000.0))
+        suffix = f"_{tag}" if tag else ""
+        frame_path = out_dir / f"burst_{seq:03d}{suffix}_{ts_epoch_ms}.jpg"
+        img.save(frame_path, format="JPEG", quality=90, subsampling=0)
+        luma_arr = np.asarray(img.convert("L"), dtype=np.float32)
+        frames.append(
+            {
+                "index": seq,
+                "tag": tag or None,
+                "path": str(frame_path),
+                "timestamp_ms": ts_epoch_ms,
+                "elapsed_ms": elapsed_ms,
+                "width": int(img.width),
+                "height": int(img.height),
+                "mean_luma": round(float(luma_arr.mean()), 4),
+            }
+        )
+        if idx < count - 1 and interval_ms > 0:
+            next_t = t0 + ((idx + 1) * interval_ms) / 1000.0
+            sleep_s = next_t - time.monotonic()
+            if sleep_s > 0:
+                time.sleep(sleep_s)
+
+    return {
+        "ok": True,
+        "game": cfg.name,
+        "hwnd": win.hwnd,
+        "out_dir": str(out_dir),
+        "count": len(frames),
+        "interval_ms": int(interval_ms),
+        "max_width": int(max_width),
+        "rect": rect,
+        "expected_monitor": expected_mon.get("device") if expected_mon else None,
+        "frames": frames,
+    }
+
+
+def cmd_burst_capture(args: argparse.Namespace) -> int:
+    cfg = GAMES[args.game]
+    result = burst_capture_window(
+        cfg,
+        Path(args.out_dir),
+        count=int(args.count),
+        interval_ms=int(args.interval_ms),
+        max_width=int(args.max_width),
+        require_secondary=True,
+    )
+    emit(result)
+    return 0
 
 
 def cmd_screenshot(args: argparse.Namespace) -> int:
@@ -1144,8 +1464,8 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
     win = require_game_window(cfg)
     focus_window(win.hwnd)
     time.sleep(0.15)
-    rect = get_window_rect(win.hwnd)
-    result = capture_rect_screenshot(rect, Path(args.out))
+    rect, expected_mon = _validated_game_capture_rect(win, require_secondary=True)
+    result = capture_rect_screenshot(rect, Path(args.out), expected_monitor=expected_mon)
     emit(result)
     return 0
 
@@ -1162,11 +1482,10 @@ def cmd_send_key(args: argparse.Namespace) -> int:
 
     spec = KEY_MAP[key_name]
     win = require_game_window(cfg)
-    focused = focus_window(win.hwnd)
-    time.sleep(0.05)
+    focused = ensure_target_foreground(win.hwnd, settle_sec=0.05)
 
     for i in range(args.repeat):
-        send_key_scancode(spec, args.hold_ms)
+        send_key_scancode(spec, args.hold_ms, win.hwnd)
         if i < args.repeat - 1:
             time.sleep(max(0, args.delay_ms) / 1000.0)
 
@@ -1194,8 +1513,7 @@ def cmd_send_click(args: argparse.Namespace) -> int:
         return 1
 
     win = require_game_window(cfg)
-    focused = focus_window(win.hwnd)
-    time.sleep(0.05)
+    focused = ensure_target_foreground(win.hwnd, settle_sec=0.05)
     rect = get_window_rect(win.hwnd)
     width = rect[2] - rect[0]
     height = rect[3] - rect[1]
@@ -1208,7 +1526,7 @@ def cmd_send_click(args: argparse.Namespace) -> int:
     x = max(rect[0], min(rect[2] - 1, x))
     y = max(rect[1], min(rect[3] - 1, y))
 
-    send_mouse_click(x, y, args.button)
+    send_mouse_click(x, y, args.button, win.hwnd)
     emit(
         {
             "ok": True,
@@ -1616,6 +1934,7 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
         "a",
         "s",
         "d",
+        "f",
         "e",
         "q",
         "r",
@@ -1641,20 +1960,56 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
             )
     scancodes_ok = len(scancode_errors) == 0
 
+    monitor_info = detect_secondary_60hz_monitor()
+    audio_info = enumerate_audio_sessions()
+    monitor_ok = bool(monitor_info.get("device")) and isinstance(monitor_info.get("x"), int)
+    audio_ok = bool(audio_info.get("ok"))
+
+    focus_guard_ok = False
+    focus_guard_error: str | None = None
+    try:
+        require_foreground_window(0)
+        focus_guard_error = "require_foreground_window(0) unexpectedly succeeded"
+    except RuntimeError:
+        try:
+            require_foreground_window(0x00DEAD01)
+            focus_guard_error = "require_foreground_window(0x00DEAD01) unexpectedly succeeded"
+        except RuntimeError:
+            focus_guard_ok = True
+
     screenshot_info: dict[str, Any] = {}
     screenshot_ok = False
+    strict_no_fallback_ok = False
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
             prefix="game_pilot_selftest_", suffix=".png", delete=False
         ) as tf:
             tmp_path = Path(tf.name)
-        screenshot_info = capture_rect_screenshot(None, tmp_path)
+        try:
+            capture_rect_screenshot(None, tmp_path)
+            strict_no_fallback_ok = False
+        except ValueError:
+            strict_no_fallback_ok = True
+
+        test_rect = [
+            int(monitor_info["x"]),
+            int(monitor_info["y"]),
+            int(monitor_info["x"]) + 320,
+            int(monitor_info["y"]) + 240,
+        ]
+        if monitor_info.get("fallback"):
+            test_rect = [0, 0, 320, 240]
+            expected_mon = None
+        else:
+            expected_mon = monitor_info
+        screenshot_info = capture_rect_screenshot(test_rect, tmp_path, expected_monitor=expected_mon)
         screenshot_ok = (
-            tmp_path.is_file()
+            strict_no_fallback_ok
+            and tmp_path.is_file()
             and tmp_path.stat().st_size > 0
-            and screenshot_info.get("width", 0) > 0
-            and screenshot_info.get("height", 0) > 0
+            and screenshot_info.get("width", 0) == 320
+            and screenshot_info.get("height", 0) == 240
         )
     except Exception as exc:
         screenshot_info = {"error": str(exc)}
@@ -1666,17 +2021,15 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
             except OSError:
                 pass
         screenshot_info["cleaned_up"] = tmp_path is not None and not tmp_path.exists()
+        screenshot_info["strict_no_fallback_ok"] = strict_no_fallback_ok
 
     dd1_saves = run_check_saves("dd1")
     dd2_saves = run_check_saves("dd2")
-    monitor_info = detect_secondary_60hz_monitor()
-    audio_info = enumerate_audio_sessions()
-    monitor_ok = bool(monitor_info.get("device")) and isinstance(monitor_info.get("x"), int)
-    audio_ok = bool(audio_info.get("ok"))
 
     all_ok = (
         input_struct_ok
         and scancodes_ok
+        and focus_guard_ok
         and screenshot_ok
         and bool(screenshot_info.get("cleaned_up"))
         and monitor_ok
@@ -1693,6 +2046,8 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
             "scancodes_ok": scancodes_ok,
             "scancode_count": len(KEY_MAP),
             "scancode_errors": scancode_errors,
+            "focus_guard_ok": focus_guard_ok,
+            "focus_guard_error": focus_guard_error,
             "screenshot_ok": screenshot_ok,
             "screenshot": screenshot_info,
             "monitor_ok": monitor_ok,
@@ -1987,7 +2342,42 @@ def _place_and_mute_launched_game(
 ) -> None:
     keep_dd1_fs = (game == "dd1") and (os.environ.get("DDCOOP_DD1_KEEP_FULLSCREEN", "").strip() == "1")
     if not keep_dd1_fs:
-        res = move_window_to_secondary_60hz(win.hwnd, width=1920, height=1080)
+        if game == "dd1":
+            mon = detect_secondary_60hz_monitor()
+            mx, my = int(mon["x"]), int(mon["y"])
+            mw, mh = int(mon.get("width", 0) or 0), int(mon.get("height", 0) or 0)
+            cx = (win.rect[0] + win.rect[2]) * 0.5
+            cy = (win.rect[1] + win.rect[3]) * 0.5
+            if mw > 0 and mh > 0 and mx <= cx < mx + mw and my <= cy < my + mh:
+                res = {
+                    "ok": True,
+                    "error": None,
+                    "already_on_target_monitor": True,
+                    "device": mon["device"],
+                    "x": mx,
+                    "y": my,
+                    "width": win.rect[2] - win.rect[0],
+                    "height": win.rect[3] - win.rect[1],
+                    "refresh_hz": mon["refresh_hz"],
+                    "fallback": mon.get("fallback", False),
+                    "rect": win.rect,
+                }
+            else:
+                ok_move = bool(user32.SetWindowPos(win.hwnd, 0, mx, my, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE | 0x0001))
+                err_move = 0 if ok_move else int(ctypes.get_last_error())
+                res = {
+                    "ok": ok_move,
+                    "error": err_move if not ok_move else None,
+                    "swp_nosize": True,
+                    "device": mon["device"],
+                    "x": mx,
+                    "y": my,
+                    "refresh_hz": mon["refresh_hz"],
+                    "fallback": mon.get("fallback", False),
+                    "rect": get_window_rect(win.hwnd),
+                }
+        else:
+            res = move_window_to_secondary_60hz(win.hwnd, width=1920, height=1080)
         if not res.get("ok") and game == "dd2":
             try:
                 send_cmd_and_wait_consumed(
@@ -3820,6 +4210,606 @@ def cmd_live_guest_test(args: argparse.Namespace) -> int:
     return write_result(exit_code)
 
 
+MIRROR_TELEMETRY_KEYS: tuple[str, ...] = (
+    "motionFsmState",
+    "bankHitRate",
+    "poseJitterCm",
+    "motionHardSeeks",
+    "fallbackFlips",
+    "visualSwapActive",
+    "nameplateLive",
+    "nameplateFallback",
+    "liveTransformWrites",
+    "liveMotionWrites",
+    "avgTickUs",
+    "maxTickUs",
+    "slowTicksOver5ms",
+    "profilesReceived",
+    "profilesApplied",
+    "profilesRejected",
+    "snapshotsSent",
+    "snapshotsReceived",
+    "actorSnapshotsSent",
+    "actorSnapshotsReceived",
+    "snapshotsWithoutPuppet",
+    "snapshotsInvalidSample",
+    "enemySnapshotsSent",
+    "enemySnapshotsReceived",
+    "hitsApplied",
+    "remotePuppets",
+    "remoteActors",
+)
+
+
+def _extract_mirror_telemetry(status: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(status, dict):
+        return {}
+    return {k: status.get(k) for k in MIRROR_TELEMETRY_KEYS}
+
+
+def _enable_dd1_flags_temp(
+    cfg: GameConfig,
+    summary: dict[str, Any],
+) -> tuple[Path, bool, bytes | None]:
+    dd1_cfg_path = cfg.direct_exe.parent / "dd1_coop_config.json"
+    existed = dd1_cfg_path.is_file()
+    orig_bytes = dd1_cfg_path.read_bytes() if existed else None
+    data: dict[str, Any] = {}
+    if existed and orig_bytes is not None:
+        try:
+            parsed = json.loads(orig_bytes.decode("utf-8"))
+            if isinstance(parsed, dict):
+                data = parsed
+        except Exception:
+            data = {}
+    for flag in ("nativeMotionWrites", "nativeAppearanceWrites", "enemySyncEnabled", "combatSyncEnabled"):
+        data[flag] = True
+    dd1_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dd1_cfg_path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp_path, dd1_cfg_path)
+    summary["dd1_flags_temp_enabled"] = True
+    summary["dd1_coop_config_path"] = str(dd1_cfg_path)
+    return dd1_cfg_path, existed, orig_bytes
+
+
+def _restore_dd1_flags(
+    dd1_cfg_path: Path | None,
+    existed: bool,
+    orig_bytes: bytes | None,
+    summary: dict[str, Any],
+    errors: list[str],
+) -> None:
+    if dd1_cfg_path is None:
+        return
+    try:
+        if existed and orig_bytes is not None:
+            dd1_cfg_path.write_bytes(orig_bytes)
+            if dd1_cfg_path.read_bytes() == orig_bytes:
+                summary["dd1_flags_restored"] = True
+            else:
+                summary["dd1_flags_restored"] = False
+                errors.append("dd1_coop_config.json restore verification failed")
+        else:
+            dd1_cfg_path.unlink(missing_ok=True)
+            summary["dd1_flags_restored"] = not dd1_cfg_path.exists()
+    except OSError as exc:
+        summary["dd1_flags_restored"] = False
+        errors.append(f"Failed to restore dd1_coop_config.json: {exc}")
+
+
+def _spawn_mirror_trail_bot(
+    bot_exe: Path,
+    game: str,
+    port: int,
+    tmp_dir: Path,
+    trail_delay_ms: int = 850,
+    lateral_offset: float = 0.0,
+    record_clip: str | None = None,
+    replay_clip: str | None = None,
+    combat_mirror: bool = False,
+    duration_ms: int = 240000,
+) -> dict[str, Any]:
+    pid_num = 2
+    ready_p = tmp_dir / "mirror_bot_ready.json"
+    status_p = tmp_dir / "mirror_bot_status.json"
+    result_p = tmp_dir / "mirror_bot_result.json"
+    stop_p = tmp_dir / "mirror_bot_stop.flag"
+    cmd = [
+        str(bot_exe),
+        "--role",
+        "guest",
+        "--scenario",
+        "mirror_trail",
+        "--game",
+        game,
+        "--port",
+        "0",
+        "--host-port",
+        str(port),
+        "--player-id",
+        str(pid_num),
+        "--name",
+        "MirrorBot",
+        "--pawn-name",
+        "MirrorPawn",
+        "--pawn-voice",
+        "12",
+        "--trail-delay-ms",
+        str(int(trail_delay_ms)),
+        "--lateral-offset",
+        str(float(lateral_offset)),
+        "--duration-ms",
+        str(int(duration_ms)),
+        "--ready-file",
+        str(ready_p),
+        "--status-file",
+        str(status_p),
+        "--result-file",
+        str(result_p),
+        "--stop-file",
+        str(stop_p),
+    ]
+    if record_clip:
+        cmd.extend(["--record-clip", str(record_clip)])
+    if replay_clip:
+        cmd.extend(["--replay-clip", str(replay_clip)])
+    if combat_mirror:
+        cmd.append("--combat-mirror")
+    proc = subprocess.Popen(cmd)
+    return {
+        "player_id": pid_num,
+        "scenario": "mirror_trail",
+        "proc": proc,
+        "ready_file": ready_p,
+        "status_file": status_p,
+        "result_file": result_p,
+        "stop_file": stop_p,
+    }
+
+
+def cmd_live_mirror_test(args: argparse.Namespace) -> int:
+    game = args.game
+    cfg = GAMES[game]
+    port = int(args.port)
+    trail_delay_ms = int(args.trail_delay_ms)
+    lateral_offset = float(args.lateral_offset)
+    burst_dir = Path(args.burst_dir) if args.burst_dir else None
+    record_clip = str(args.record_clip) if args.record_clip else None
+    replay_clip = str(args.replay_clip) if args.replay_clip else None
+    enable_dd1_flags = bool(getattr(args, "enable_dd1_flags", False))
+    combat_mirror = bool(getattr(args, "combat_mirror", False))
+    bot_exe = Path(args.bot_exe) if getattr(args, "bot_exe", None) else (REPO_ROOT / "build" / "x64" / "ddcoop_bot.exe")
+
+    summary: dict[str, Any] = {
+        "ok": False,
+        "game": game,
+        "port": port,
+        "trail_delay_ms": trail_delay_ms,
+        "lateral_offset": lateral_offset,
+        "burst_dir": str(burst_dir) if burst_dir else None,
+        "record_clip": record_clip,
+        "replay_clip": replay_clip,
+        "enable_dd1_flags": enable_dd1_flags,
+        "combat_mirror": combat_mirror,
+        "bot_exe": str(bot_exe),
+        "errors": [],
+        "macro_steps": [],
+        "bot_results": [],
+    }
+    errors: list[str] = summary["errors"]
+
+    def write_result(exit_code: int) -> int:
+        summary["ok"] = (exit_code == 0) and (len(errors) == 0)
+        redacted = _redact_json_strings(summary)
+        final_rc = 0 if redacted["ok"] else (exit_code or 1)
+        if args.out_json:
+            out_p = Path(args.out_json)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(redacted, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        emit(redacted)
+        return final_rc
+
+    if not bot_exe.is_file():
+        errors.append(f"ddcoop_bot.exe not found at {bot_exe}")
+        return write_result(1)
+    if replay_clip and not Path(replay_clip).is_file():
+        errors.append(f"--replay-clip file not found: {replay_clip}")
+        return write_result(2)
+
+    pre_saves = run_check_saves(game)
+    summary["pre_saves"] = pre_saves
+    if not pre_saves["ok"]:
+        errors.append(f"Pre-launch save verification failed: {pre_saves['output']}")
+        return write_result(1)
+
+    enabled_path, cmd_path = harness_paths(game)
+    st_path = status_file_path(game)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"ddcoop_mirror_{game}_"))
+    mirror_bot: dict[str, Any] | None = None
+    cfg_path: Path | None = None
+    cfg_bak_path: Path | None = None
+    cfg_orig_bytes: bytes | None = None
+    dd1_flags_path: Path | None = None
+    dd1_flags_existed = False
+    dd1_flags_orig_bytes: bytes | None = None
+    exit_code = 1
+    inworld_loaded = False
+
+    class _EarlyExit(Exception):
+        pass
+
+    def finish(rc: int) -> int:
+        nonlocal exit_code
+        exit_code = rc
+        raise _EarlyExit()
+
+    try:
+        enabled_path.parent.mkdir(parents=True, exist_ok=True)
+        cmd_path.unlink(missing_ok=True)
+        st_path.unlink(missing_ok=True)
+        enabled_path.write_text("enabled\n", encoding="utf-8")
+
+        if enable_dd1_flags:
+            if game == "dd1":
+                dd1_flags_path, dd1_flags_existed, dd1_flags_orig_bytes = _enable_dd1_flags_temp(cfg, summary)
+            else:
+                summary["dd1_flags_skipped"] = "only_applies_to_dd1"
+
+        cfg_path, cfg_bak_path, cfg_orig_bytes = _prepare_game_temp_config(game, cfg, summary)
+
+        # 1. Launch game muted on secondary 60 Hz monitor (LG HDR 4K (-3840, 0))
+        win = _launch_via_steam_wait_window(cfg, timeout_sec=120.0)
+        if win is None:
+            errors.append(f"Timed out waiting for {cfg.name} window after 120s")
+            return finish(1)
+        summary["launch"] = {"pid": win.pid, "hwnd": win.hwnd, "title": win.title, "rect": win.rect}
+        _place_and_mute_launched_game(game, cfg, win, summary)
+
+        ok_init, init_status = poll_status_until(
+            game,
+            120.0,
+            lambda d: d.get("verified") is True and d.get("hooksArmed") is True,
+            interval_sec=1.0,
+        )
+        summary["initial_status"] = init_status
+        _refresh_place_and_mute(game, cfg, win, summary)
+        if not ok_init:
+            errors.append(f"Plugin did not report verified==true && hooksArmed==true within 120s: {init_status}")
+            return finish(1)
+
+        send_cmd_and_wait_consumed(
+            game,
+            f'verify_backup "{cfg.manifest}" "{cfg.save_dir}"',
+            timeout_sec=10.0,
+        )
+        ok_bkp, backup_verify_status = poll_status_until(
+            game,
+            20.0,
+            lambda d: d.get("backupVerifiedReal") is True,
+            interval_sec=0.5,
+        )
+        summary["backup_verify_status"] = backup_verify_status
+        if not ok_bkp:
+            errors.append(
+                f"verify_backup did not confirm backupVerifiedReal==true within 20s: {backup_verify_status}"
+            )
+            return finish(1)
+
+        if game == "dd2":
+            ok_title, title_status = poll_status_until(
+                game,
+                90.0,
+                lambda d: d.get("titleMenu") is True or d.get("inGame") is True,
+                interval_sec=0.5,
+            )
+            summary["title_menu_status"] = title_status
+            if not ok_title:
+                errors.append(f"dd2 did not reach titleMenu before host_udp within 90s: {title_status}")
+                return finish(1)
+            send_cmd_and_wait_consumed(
+                game,
+                f'verify_backup "{cfg.manifest}" "{cfg.save_dir}"',
+                timeout_sec=10.0,
+            )
+            ok_bkp2, backup_verify2 = poll_status_until(
+                game,
+                20.0,
+                lambda d: d.get("backupVerifiedReal") is True,
+                interval_sec=0.5,
+            )
+            summary["backup_verify_pre_host_status"] = backup_verify2
+            if not ok_bkp2:
+                errors.append(f"pre-host verify_backup failed at titleMenu: {backup_verify2}")
+                return finish(1)
+
+        send_cmd_and_wait_consumed(game, "test_gates", timeout_sec=10.0)
+        ok_gates, gates_status = poll_status_until(
+            game,
+            15.0,
+            lambda d: d.get("hooksArmed") is True,
+            interval_sec=0.5,
+        )
+        summary["test_gates_status"] = gates_status
+        if not ok_gates:
+            errors.append(f"test_gates did not confirm hooksArmed==true: {gates_status}")
+            return finish(1)
+
+        if game == "dd2":
+            send_cmd_and_wait_consumed(game, f"host_udp {port}", timeout_sec=10.0)
+            ok_host, host_status = poll_status_until(
+                game,
+                25.0,
+                lambda d: (
+                    d.get("state") == "Active"
+                    and d.get("riftUploadsBlocked") is True
+                    and d.get("saveMode") == "CoopIndividualSanitized"
+                ),
+                interval_sec=0.5,
+            )
+            summary["host_status"] = host_status
+            if not ok_host:
+                errors.append(f"host_udp {port} did not reach Active/blocked/sanitized state: {host_status}")
+                return finish(1)
+
+        # 2. Enter live world
+        ok_inworld, inworld_status = _enter_world_via_title_menu(game, win, summary, errors, tmp_dir)
+        summary["inworld_status"] = inworld_status
+        inworld_loaded = ok_inworld
+        summary["inworld_loaded"] = inworld_loaded
+        if not ok_inworld:
+            return finish(1)
+
+        if game != "dd2":
+            send_cmd_and_wait_consumed(game, f"host_udp {port}", timeout_sec=10.0)
+            ok_host, host_status = poll_status_until(
+                game,
+                25.0,
+                lambda d: (
+                    d.get("state") == "Active"
+                    and d.get("riftUploadsBlocked") is True
+                    and d.get("saveMode") == "CoopIndividualSanitized"
+                ),
+                interval_sec=0.5,
+            )
+            summary["host_status"] = host_status
+            if not ok_host:
+                errors.append(f"host_udp {port} did not reach Active/blocked/sanitized state: {host_status}")
+                return finish(1)
+
+        # 3. Spawn mirror_trail bot and wait for P2 mirror join + real profile echo
+        mirror_bot = _spawn_mirror_trail_bot(
+            bot_exe,
+            game,
+            port,
+            tmp_dir,
+            trail_delay_ms=trail_delay_ms,
+            lateral_offset=lateral_offset,
+            record_clip=record_clip,
+            replay_clip=replay_clip,
+            combat_mirror=combat_mirror,
+            duration_ms=240000,
+        )
+        if not _wait_bot_ready(mirror_bot, timeout_sec=10.0):
+            errors.append("mirror_trail bot failed to bind and write ready file")
+            return finish(1)
+
+        ok_join, join_status = poll_status_until(
+            game,
+            25.0,
+            lambda d: int(d.get("activeHumanCount", 0)) >= 2,
+            interval_sec=0.4,
+        )
+        summary["join_status"] = join_status
+        if not ok_join:
+            errors.append(f"Live game activeHumanCount did not reach 2 after mirror_trail join: {join_status}")
+            return finish(1)
+
+        # Wait for bot to echo P1's genuine CharacterProfileMsg
+        bot_echo_status: dict[str, Any] | None = None
+        echo_deadline = time.monotonic() + 15.0
+        while time.monotonic() < echo_deadline:
+            if mirror_bot["status_file"].is_file():
+                try:
+                    st_data = json.loads(mirror_bot["status_file"].read_text(encoding="utf-8"))
+                    bot_echo_status = st_data
+                    if st_data.get("mirrorProfileSent") is True and int(st_data.get("mirroredSnapshotsSent", 0)) > 0:
+                        break
+                except (OSError, json.JSONDecodeError):
+                    pass
+            if mirror_bot["proc"].poll() is not None:
+                break
+            time.sleep(0.25)
+        summary["bot_echo_status"] = bot_echo_status
+
+        ok_puppet, puppet_status = poll_status_until(
+            game,
+            10.0,
+            lambda d: (
+                int(d.get("activeHumanCount", 0)) >= 2
+                and int(d.get("profilesApplied", 0)) >= 1
+                and int(d.get("liveTransformWrites", 0)) > 0
+            ),
+            interval_sec=0.4,
+        )
+        summary["pre_macro_status"] = puppet_status
+        if not ok_puppet:
+            errors.append(f"Mirror puppet binding / profile apply did not settle cleanly: {puppet_status}")
+
+        # 4. Run repeatable locomotion + action macro with strict focus guard
+        cur_win = find_game_window(find_pids_by_exe(cfg.exe_name)) or win
+        ensure_target_foreground(cur_win.hwnd, settle_sec=0.1)
+
+        burst_frames: list[dict[str, Any]] = []
+        burst_meta: dict[str, Any] | None = None
+
+        def _capture_phase(tag: str, count: int = 2, interval_ms: int = 250) -> None:
+            nonlocal burst_meta
+            if burst_dir is None:
+                return
+            res = burst_capture_window(
+                cfg,
+                burst_dir,
+                count=count,
+                interval_ms=interval_ms,
+                max_width=1280,
+                require_secondary=True,
+                start_index=len(burst_frames) + 1,
+                tag=tag,
+            )
+            if burst_meta is None:
+                burst_meta = dict(res)
+            burst_frames.extend(res.get("frames", []))
+
+        # Step 4a: Idle baseline
+        time.sleep(1.0)
+        summary["macro_steps"].append({"step": "idle", "duration_ms": 1000, "ok": True})
+
+        # Step 4b: Walk forward
+        hold_inputs(["w"], 1200, cur_win.hwnd)
+        summary["macro_steps"].append({"step": "walk_forward", "keys": ["w"], "duration_ms": 1200, "ok": True})
+        _capture_phase("walk", count=2, interval_ms=200)
+
+        # Step 4c: Jog / Sprint
+        hold_inputs(["w", "shift"], 1500, cur_win.hwnd)
+        summary["macro_steps"].append({"step": "sprint", "keys": ["w", "shift"], "duration_ms": 1500, "ok": True})
+        _capture_phase("sprint", count=2, interval_ms=200)
+
+        # Step 4d: Turn + walk
+        send_mouse_move_relative(360, 0, cur_win.hwnd, steps=12, step_delay_ms=12)
+        summary["macro_steps"].append({"step": "turn", "dx": 360, "dy": 0, "steps": 12, "ok": True})
+        hold_inputs(["w"], 900, cur_win.hwnd)
+        summary["macro_steps"].append({"step": "walk_after_turn", "keys": ["w"], "duration_ms": 900, "ok": True})
+
+        # Step 4e: Draw weapon / attack
+        send_key_scancode(KEY_MAP["f"], 120, cur_win.hwnd)
+        time.sleep(0.25)
+        hold_inputs(["lmb"], 180, cur_win.hwnd)
+        time.sleep(0.30)
+        hold_inputs(["lmb"], 180, cur_win.hwnd)
+        summary["macro_steps"].append({"step": "draw_and_attack", "actions": ["f", "lmb", "lmb"], "ok": True})
+        _capture_phase("attack", count=2, interval_ms=250)
+
+        # Step 4f: Wait for delayed mirror to finish locomotion & attack, capture final pair
+        if burst_dir is not None:
+            time.sleep(max(0.5, trail_delay_ms / 1000.0))
+            _capture_phase("trail", count=2, interval_ms=300)
+            burst_res = dict(burst_meta or {})
+            burst_res["count"] = len(burst_frames)
+            burst_res["frames"] = burst_frames
+            summary["burst_capture"] = burst_res
+            if burst_frames and max(float(f.get("mean_luma", 0.0)) for f in burst_frames) < 0.5:
+                errors.append("burst_capture returned all-black frames (max mean_luma < 0.5)")
+        else:
+            time.sleep(max(0.8, trail_delay_ms / 1000.0 + 0.3))
+
+        # 5. Extract all animation, appearance, nameplate, and combat telemetry
+        final_status, _ = wait_for_status(game, 10.0, None)
+        summary["final_status"] = final_status
+        summary["mirror_telemetry"] = _extract_mirror_telemetry(final_status)
+        if final_status and final_status.get("errors"):
+            errors.append(f"final_status reported errors: {final_status.get('errors')}")
+
+        # 6. Stop mirror_trail bot and collect result
+        _stop_bot_and_wait(mirror_bot, errors, timeout_sec=10.0)
+        _collect_bot_results([mirror_bot], summary, errors, require_host_anchor=inworld_loaded)
+        if summary["bot_results"]:
+            bot_res = summary["bot_results"][0].get("result") or {}
+            if bot_res.get("p1ProfileReceived") is not True:
+                errors.append("mirror_trail bot did not receive P1 CharacterProfileMsg")
+            if bot_res.get("mirrorProfileSent") is not True:
+                errors.append("mirror_trail bot did not send mirrored CharacterProfileMsg")
+            if int(bot_res.get("mirroredSnapshotsSent", 0)) <= 0:
+                errors.append("mirror_trail bot sent 0 mirrored ActorSnapshotMsg packets")
+
+        if record_clip:
+            clip_p = Path(record_clip)
+            if not clip_p.is_file():
+                errors.append(f"--record-clip file was not written: {clip_p}")
+            else:
+                try:
+                    clip_data = json.loads(clip_p.read_text(encoding="utf-8"))
+                    summary["recorded_clip_summary"] = {
+                        "path": str(clip_p),
+                        "actor_frames": len(clip_data.get("actorFrames", [])),
+                        "enemy_frames": len(clip_data.get("enemyFrames", [])),
+                        "has_profile": clip_data.get("profile") is not None,
+                    }
+                except Exception as exc:
+                    errors.append(f"--record-clip JSON invalid: {exc}")
+
+        # 7. Stop co-op cleanly
+        send_cmd_and_wait_consumed(game, "stop_coop", timeout_sec=10.0)
+        ok_stop, stop_status = poll_status_until(
+            game,
+            20.0,
+            lambda d: (
+                d.get("state") == "Solo"
+                and d.get("riftUploadsBlocked") is False
+                and (not inworld_loaded or d.get("mainPawnParkedLive") is False)
+            ),
+            interval_sec=0.4,
+        )
+        summary["stop_coop_status"] = stop_status
+        if not ok_stop:
+            errors.append(f"stop_coop did not restore state==Solo && riftUploadsBlocked==false: {stop_status}")
+        if stop_status is not None:
+            _assert_clean_stop_status(stop_status, errors)
+
+        # 8. Close game cleanly unless --keep-open
+        if args.keep_open:
+            summary["close"] = {"skipped": True, "reason": "--keep-open"}
+        else:
+            close_info = close_game_cleanly(game, grace_sec=25.0)
+            summary["close"] = close_info
+            if not close_info.get("closed"):
+                errors.append(f"Game did not close cleanly: {close_info}")
+            elif close_info.get("method") == "taskkill":
+                errors.append(f"Game required taskkill instead of clean in-process quit: {close_info}")
+
+        exit_code = 0 if len(errors) == 0 else 1
+    except _EarlyExit:
+        pass
+    except Exception as exc:
+        errors.append(f"Unhandled live-mirror-test exception: {exc}")
+        exit_code = 1
+    finally:
+        if mirror_bot is not None:
+            _terminate_lingering_bots([mirror_bot])
+        try:
+            if summary.get("launch") and not args.keep_open and find_pids_by_exe(cfg.exe_name):
+                cleanup_close = close_game_cleanly(game, grace_sec=25.0)
+                summary.setdefault("close", cleanup_close)
+        except Exception as exc:
+            errors.append(f"Cleanup close failed: {exc}")
+        finally:
+            _restore_ini_config(
+                cfg_path, cfg_bak_path, cfg_orig_bytes, game, summary, errors
+            )
+            _restore_dd1_flags(
+                dd1_flags_path, dd1_flags_existed, dd1_flags_orig_bytes, summary, errors
+            )
+        if not args.keep_open and not find_pids_by_exe(cfg.exe_name):
+            enabled_path.unlink(missing_ok=True)
+            cmd_path.unlink(missing_ok=True)
+            pre_restore_saves = run_check_saves(game)
+            if not pre_restore_saves["ok"]:
+                restore_res = run_restore_saves(game)
+                summary["save_restore"] = restore_res
+                if not restore_res["ok"]:
+                    errors.append(f"Save restore failed: {restore_res}")
+                post_saves = run_check_saves(game)
+            else:
+                post_saves = pre_restore_saves
+            summary["post_saves"] = post_saves
+            if not post_saves["ok"] or "0 mismatches, ALL VERIFIED" not in post_saves["output"]:
+                errors.append(f"Post-exit save verification failed: {post_saves}")
+        elif not args.keep_open:
+            errors.append(f"Post-exit save verification skipped: {cfg.exe_name} is still running")
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return write_result(exit_code)
+
+
 # ---------------------------------------------------------------------------
 # CLI parser
 # ---------------------------------------------------------------------------
@@ -3866,6 +4856,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_click.add_argument("--ry", type=float, required=True)
     p_click.add_argument("--button", choices=("left", "right"), default="left")
     p_click.set_defaults(func=cmd_send_click)
+
+    p_mm = sub.add_parser("move-mouse", help="Send relative Win32 MOUSEEVENTF_MOVE steps.")
+    p_mm.add_argument("--game", choices=("dd1", "dd2"), required=True)
+    p_mm.add_argument("--dx", type=int, required=True)
+    p_mm.add_argument("--dy", type=int, required=True)
+    p_mm.add_argument("--steps", type=int, default=8)
+    p_mm.set_defaults(func=cmd_move_mouse)
+
+    p_hk = sub.add_parser("hold-keys", help="Hold overlapping keys/mouse buttons (e.g. w+shift, lmb).")
+    p_hk.add_argument("--game", choices=("dd1", "dd2"), required=True)
+    p_hk.add_argument("--keys", required=True)
+    p_hk.add_argument("--duration-ms", type=int, default=1500)
+    p_hk.set_defaults(func=cmd_hold_keys)
+
+    p_burst = sub.add_parser("burst-capture", help="Capture burst of timestamped resized JPEGs of game window.")
+    p_burst.add_argument("--game", choices=("dd1", "dd2"), required=True)
+    p_burst.add_argument("--out-dir", required=True)
+    p_burst.add_argument("--count", type=int, default=8)
+    p_burst.add_argument("--interval-ms", type=int, default=300)
+    p_burst.add_argument("--max-width", type=int, default=1280)
+    p_burst.set_defaults(func=cmd_burst_capture)
 
     p_wait = sub.add_parser("wait-file", help="Poll until a file exists (and optionally contains text).")
     p_wait.add_argument("--path", required=True)
@@ -3935,6 +4946,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_guest.add_argument("--out-json", default=None)
     p_guest.add_argument("--keep-open", action="store_true")
     p_guest.set_defaults(func=cmd_live_guest_test)
+
+    p_mirror = sub.add_parser(
+        "live-mirror-test",
+        help="Run automated live mirror-trail co-op test with locomotion/combat macro and telemetry extraction.",
+    )
+    p_mirror.add_argument("--game", choices=("dd1", "dd2"), required=True)
+    p_mirror.add_argument("--port", type=int, default=47722)
+    p_mirror.add_argument("--trail-delay-ms", type=int, default=850)
+    p_mirror.add_argument("--lateral-offset", type=float, default=0.0)
+    p_mirror.add_argument("--burst-dir", default=None)
+    p_mirror.add_argument("--record-clip", default=None)
+    p_mirror.add_argument("--replay-clip", default=None)
+    p_mirror.add_argument("--enable-dd1-flags", action="store_true")
+    p_mirror.add_argument("--combat-mirror", action="store_true")
+    p_mirror.add_argument("--bot-exe", default=None)
+    p_mirror.add_argument("--keep-open", action="store_true")
+    p_mirror.add_argument("--out-json", default=None)
+    p_mirror.set_defaults(func=cmd_live_mirror_test)
 
     p_saves = sub.add_parser("check-saves", help="Verify saves against vanilla manifest.")
     p_saves.add_argument("--game", choices=("dd1", "dd2"), required=True)

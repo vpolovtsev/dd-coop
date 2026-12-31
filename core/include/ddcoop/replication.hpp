@@ -42,6 +42,7 @@ public:
     size_t size() const noexcept { return samples_.size(); }
 
     InterpolatedPose sample(double renderTick) const noexcept;
+    InterpolatedPose sampleFractional(double renderTick) const noexcept { return sample(renderTick); }
 
 private:
     struct Sample {

@@ -76,12 +76,14 @@ int experienceStatic(int argc, void** argv, Type*, Address) noexcept {
     ++expDepth;
     constexpr int minArgs = IsKill ? 5 : 4;
     const uint32_t localId = hostPlayerCharaId.load();
-    if (expDepth != 1 || replicatedExpDepth || role != Role::Host || !localId || !argv || argc < minArgs) return pass;
+    if (replicatedExpDepth || role != Role::Host || !localId || !argv || argc < minArgs) return pass;
     try {
         if (number(argv[1]) != localId) return pass;
         const auto xp = number(argv[2]), dcp = number(argv[3]);
-        if (xp > INT32_MAX || dcp > INT32_MAX || (!xp && !dcp)) return pass;
         const bool isKill = IsKill && argv[4] != nullptr;
+        logLine(std::format("event=dd2_exp_hook depth={} charaId={} xp={} dcp={} kill={}",
+                            expDepth, localId, xp, dcp, isKill));
+        if (expDepth != 1 || xp > INT32_MAX || dcp > INT32_MAX || (!xp && !dcp)) return pass;
         std::lock_guard lock(queueMutex);
         if (role == Role::Host && pending.rewards.size() < 128)
             pending.rewards.push_back({xp, dcp, isKill});

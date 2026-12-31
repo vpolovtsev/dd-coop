@@ -1,8 +1,8 @@
-﻿import re
+import re
 from pathlib import Path
 
-sig_path = Path(r"F:\Vibe Coding Projects\antigravity\dd-coop\docs\re\dd2\live_dumps\dd2_coop_native_signatures.txt")
-out_path = Path(r"F:\Vibe Coding Projects\antigravity\dd-coop\docs\re\dd2\live_api_map.md")
+sig_path = Path(r"docs\re\dd2\live_dumps\dd2_coop_native_signatures.txt")
+out_path = Path(r"docs\re\dd2\live_api_map.md")
 
 text = sig_path.read_text(encoding="utf-8", errors="replace")
 types = {}

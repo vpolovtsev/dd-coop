@@ -8,6 +8,7 @@
 #include "ddcoop/transport.hpp"
 
 #include <array>
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -31,8 +32,11 @@ struct RemotePuppetStatus {
     bool downed{};
 };
 
-// Called after the native update, independently of the session lock and frame cache.
+// Called from uCmc::update and cMotion::setMotionNo detours, independently of the session lock and frame cache.
 bool writeSupportPose(unsigned index, std::uintptr_t actor, ddcoop::Vec3 pos, ddcoop::Quat rot) noexcept;
+bool readSupportPos(unsigned index, std::uintptr_t actor, ddcoop::Vec3& outPos) noexcept;
+bool readSupportMotionNo(unsigned index, std::uintptr_t actor, std::uint16_t& outMotionNo) noexcept;
+bool validateSupportMotion(unsigned index, std::uintptr_t actor, std::uint16_t motionNo) noexcept;
 
 // Optional, non-owning Steam binding.
 struct SteamBinding {
@@ -93,6 +97,7 @@ public:
         std::string extraPuppetName;
     };
     WorldStatus worldStatus();
+    std::uint64_t liveMotionWrites() const noexcept;
     std::uintptr_t playerActor() const noexcept;
     std::uintptr_t capturedPlayerActor() const noexcept { return capturedPlayerActor_; }
     bool drawRestorePending() const noexcept { return savedMainDraw_.first != 0; }
@@ -150,7 +155,7 @@ private:
     std::pair<std::uintptr_t, bool> savedMainDraw_{0, true};
     bool mainPawnParkedLive_{};
     std::uint64_t liveTransformWrites_{};
-    std::uint64_t liveMotionWrites_{};
+    std::atomic<std::uint64_t> liveMotionWrites_{};
     struct Movement {
         std::uintptr_t actor{};
         std::uint64_t timeMs{};
@@ -179,7 +184,7 @@ private:
     std::uintptr_t lastEnemyManager_{};
     std::unordered_map<ddcoop::NetId, BoundEnemy, ddcoop::NetIdHash> boundEnemies_;
     std::unordered_map<std::uintptr_t, ddcoop::NetId> actorToEnemyNetId_;
-    ddcoop::EnemyInterpolationRegistry enemyInterp_{3, ddcoop::EnemyInterpolationRegistry::kDefaultMaxEnemies, 32};
+    ddcoop::EnemyInterpolationRegistry enemyInterp_{6, ddcoop::EnemyInterpolationRegistry::kDefaultMaxEnemies, 32};
     void resetCombat() noexcept;
     void bindEnemy(ddcoop::NetId id, std::uintptr_t actor, std::uint32_t archetypeId);
     void unbindEnemy(ddcoop::NetId id) noexcept;

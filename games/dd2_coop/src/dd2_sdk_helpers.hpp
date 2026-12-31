@@ -67,13 +67,24 @@ std::optional<ItemInfo> verifiedItem(int32_t itemId);
 bool canGrantItem(int32_t itemId, int32_t count, uint32_t charaId);
 // Call only after a loot table has resolved to a verified DD2 item.
 bool grantVerifiedItem(int32_t itemId, int32_t count);
-struct MotionBanks {
-    uintptr_t character{}, motion{};
-    uint64_t refreshAt{};
-    std::vector<uint32_t> ids;
+struct MotionStats {
+    uint64_t bankChecks{}, bankHits{}, motionHardSeeks{};
+    double bankHitRate() const noexcept {
+        return bankChecks ? 100.0 * static_cast<double>(bankHits) / static_cast<double>(bankChecks) : 0.0;
+    }
 };
+struct MotionOverrides {
+    uintptr_t motion{}, upperLayer{};
+    std::optional<uint32_t> rootMode;
+    std::optional<float> upperBlend;
+    uint64_t releaseStartMs{};
+};
+void suppressRootMotion(Object character, MotionOverrides&);
+void restoreMotionOverrides(Object character, MotionOverrides&);
 MotionSample sampleMotionLayer(Object character, uint32_t index);
-bool applyMotionLayer(Object character, uint32_t index, const MotionSample&, MotionBanks&);
+enum class Playback { Action, Locomotion, Learned, Probe };
+bool applyMotionLayer(Object character, uint32_t index, const MotionSample&, MotionStats&,
+                      Playback playback, MotionOverrides* overrides = nullptr);
 void resetMotionSpeed(Object character, uint32_t index);
 void applyLocomotion(Object character, const ActorStateSample&);
 Object component(Object character, const char* type);
