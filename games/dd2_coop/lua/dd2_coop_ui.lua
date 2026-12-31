@@ -57,12 +57,14 @@ local function guards()
     if status.saveWriteInProgress or status.saveManagerBusy then
         imgui.text_colored("Save manager busy. Stop requests will wait.", gold)
     end
-    button("Verify Save Backup", "verify_backup_default")
+    button("Backup & Verify Saves", "verify_backup_default")
     imgui.same_line()
-    badge(status.backupVerifiedReal and "Backup verified" or "Verification required", status.backupVerifiedReal)
+    badge(status.backupVerifiedReal and "Backup verified" or "Auto-backup on Host/Join", status.backupVerifiedReal)
     if not status.backupVerifiedReal then
         if status.backupError and status.backupError ~= "" then imgui.text(status.backupError) end
-        imgui.text("Set backupManifestPath and liveSaveDir in dd2_coop_config.json.")
+        if status.backupError and status.backupError:find("backupManifestPath") then
+            imgui.text("Set backupManifestPath and liveSaveDir in dd2_coop_config.json.")
+        end
     end
     if status.saveSanitizerPhase == "Faulted" then
         imgui.text_colored("Stop co-op and verify a current backup before recovery.", red)

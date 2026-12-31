@@ -147,6 +147,80 @@ void Dd2CoopRuntime::verifyBackup(std::istream& input) {
                         backupCurrent(), result.liveFilesChecked, result.backupFilesChecked, backupError_));
 }
 
+bool Dd2CoopRuntime::verifyOrAutoBackupDefault(bool allowAutoBackup) {
+    backupVerifiedReal_ = false;
+    verifiedSaveCount_ = saveGate_.observed();
+    platform::BackupVerifyResult result;
+    bool autoCreated = false;
+    try {
+        if (saving() || sdk::isSaveDataManagerBusy()) {
+            result.error = "Save manager busy";
+        } else if (config_.backupManifestPath.empty() || config_.liveSaveDir.empty()) {
+            result.error = "Configure backupManifestPath and liveSaveDir first";
+        } else {
+            const auto path = [](const std::string& utf8) {
+                return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+            };
+            const auto manifestPath = path(config_.backupManifestPath);
+            const auto liveDir = path(config_.liveSaveDir);
+            result = ddcoop::platform::verifyBackupPair(manifestPath, liveDir, "dd2");
+            if (!result.ok && allowAutoBackup) {
+                const auto markerU8 = (data_ / "dd2_coop_dirty_session.marker").u8string();
+                const std::string dirtyMarkerPath(reinterpret_cast<const char*>(markerU8.data()), markerU8.size());
+                const bool dirtyOnDisk = PreSaveSanitizer::detectDirtyMarkerOnDisk(dirtyMarkerPath);
+                const bool faulted = dirtyOnDisk || lastStatus_.saveSanitizerPhase == SaveSanitizerPhase::Faulted;
+                const bool safeToSnapshot = !faulted && !runner_ && !steamTransport_ && !stopPending_ &&
+                                            !quitPending_ && lastStatus_.saveSanitizerPhase == SaveSanitizerPhase::Idle &&
+                                            !saveGate_.riftUploadsBlocked() && !saving() && !sdk::isSaveDataManagerBusy();
+                if (faulted) {
+                    result.error = "Dirty session or save fault active - restore or verify clean backup first";
+                } else if (!safeToSnapshot) {
+                    if (result.error.empty()) result.error = "Save or session active - retry once idle";
+                } else {
+                    const auto backupRoot = ddcoop::platform::resolveAutoBackupRoot(manifestPath);
+                    if (backupRoot.empty()) {
+                        result.error = "Could not resolve auto-backup folder from backupManifestPath";
+                    } else {
+                        const auto snap = ddcoop::platform::createVerifiedLiveBackup(backupRoot, liveDir, "dd2");
+                        if (!snap.ok) {
+                            result.error = snap.error;
+                        } else if (saving() || sdk::isSaveDataManagerBusy() ||
+                                   verifiedSaveCount_ != saveGate_.observed() ||
+                                   PreSaveSanitizer::detectDirtyMarkerOnDisk(dirtyMarkerPath)) {
+                            result.error = "Save started during backup";
+                        } else {
+                            const auto newU8 = snap.manifestPath.u8string();
+                            config_.backupManifestPath.assign(reinterpret_cast<const char*>(newU8.data()), newU8.size());
+                            const bool configSaved = platform::saveCoopUserConfig(data_ / "dd2_coop_config.json", config_);
+                            logLine(std::format("event=dd2_auto_backup_created ok=true configSaved={} files={} manifest=\"{}\"",
+                                                configSaved, snap.filesBackedUp, config_.backupManifestPath));
+                            result.ok = true;
+                            result.error.clear();
+                            result.liveFilesChecked = snap.filesBackedUp;
+                            result.backupFilesChecked = snap.filesBackedUp;
+                            autoCreated = true;
+                        }
+                    }
+                }
+            }
+            if (result.ok && (saving() || sdk::isSaveDataManagerBusy() || verifiedSaveCount_ != saveGate_.observed())) {
+                result.ok = false;
+                autoCreated = false;
+                result.error = "Save started during verification";
+            }
+        }
+    } catch (...) {
+        result.ok = false;
+        autoCreated = false;
+        result.error = "DD2 backup read failed";
+    }
+    backupError_ = result.error;
+    backupVerifiedReal_ = result.ok;
+    logLine(std::format("event=dd2_backup_verified ok={} auto={} files={} backupFiles={} backupError=\"{}\"",
+                        backupCurrent(), autoCreated, result.liveFilesChecked, result.backupFilesChecked, backupError_));
+    return backupCurrent();
+}
+
 void Dd2CoopRuntime::warnFault() noexcept {
     if (!faultWarned_.exchange(true)) {
         logLine("WARN=dd2_save_sanitizer_faulted recovery=\"stop_coop, verify_backup, recover_fault\"");
@@ -741,9 +815,13 @@ void Dd2CoopRuntime::pollCommand(bool& refresh, bool harness) {
     } else if (command == "verify_backup") {
         verifyBackup(input);
     } else if (command == "verify_backup_default" && !(input >> extra)) {
-        std::istringstream paths(std::format("\"{}\" \"{}\"", config_.backupManifestPath, config_.liveSaveDir));
-        verifyBackup(paths);
+        verifyOrAutoBackupDefault(true);
     } else if (command == "host_steam" && !(input >> extra)) {
+        if (!harness && !backupCurrent()) {
+            if (!verifyOrAutoBackupDefault(true)) {
+                return recordError(backupError_.empty() ? "Auto-backup failed" : backupError_.c_str());
+            }
+        }
         requestSteam(0, harness);
     } else if (command == "join_steam") {
         std::string id;
@@ -752,6 +830,11 @@ void Dd2CoopRuntime::pollCommand(bool& refresh, bool harness) {
         const auto end = id.data() + id.size();
         const auto parsed = std::from_chars(id.data(), end, lobbyId);
         if (parsed.ec != std::errc{} || parsed.ptr != end || !lobbyId) return recordError("Invalid Steam lobby ID");
+        if (!harness && !backupCurrent()) {
+            if (!verifyOrAutoBackupDefault(true)) {
+                return recordError(backupError_.empty() ? "Auto-backup failed" : backupError_.c_str());
+            }
+        }
         requestSteam(lobbyId, harness);
     } else if (command == "invite_steam" && !(input >> extra)) {
         if (!steamLobby_ || !steamLobby_->openInviteOverlay()) recordError("Steam invite overlay unavailable");

@@ -50,6 +50,7 @@ private:
     };
 
     bool harnessEnabled() const noexcept;
+    bool verifyOrAutoBackupDefault(bool allowAutoBackup);
     bool parseCommand(const std::string& line, bool harness);
     static std::unique_ptr<ddcoop::platform::SteamLegacyLobby> makeSteamLobby();
     void pollSteam(std::uint64_t now);
@@ -69,7 +70,7 @@ private:
 
     Dd1CoopAdapter& adapter_;
     const Log& log_;
-    const std::filesystem::path enabledPath_, commandPath_, uiPath_, statusPath_, tempPath_;
+    const std::filesystem::path enabledPath_, commandPath_, uiPath_, statusPath_, tempPath_, configPath_;
     ddcoop::platform::CoopUserConfig config_;
     std::mutex commandMutex_;
     std::deque<std::string> uiCommands_;

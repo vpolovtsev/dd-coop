@@ -40,6 +40,7 @@ private:
     void updateParty();
     std::optional<PartySaveView> saveView(bool refreshBaseline);
     void verifyBackup(std::istream& input);
+    bool verifyOrAutoBackupDefault(bool allowAutoBackup);
     bool backupCurrent() const noexcept;
     void warnFault() noexcept;
     void recoverFault();

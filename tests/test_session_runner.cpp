@@ -2728,3 +2728,145 @@ TEST_CASE("Suite 33 - Voice Subtitles, Spatial Audio, Live hostSpeaksIn3P, X_Ext
         CHECK(!ddcoop::platform::loadCoopUserConfig(bigPath).has_value());
     }
 }
+
+TEST_CASE("Suite 34 - Auto-Backup Root Resolution, Verified Snapshot, Pruning & Fail-Closed") {
+    namespace fs = std::filesystem;
+
+    struct TempDirGuard {
+        fs::path root;
+        explicit TempDirGuard(std::string_view tag) {
+            const auto stamp = static_cast<uint64_t>(
+                std::chrono::steady_clock::now().time_since_epoch().count());
+            root = fs::temp_directory_path() /
+                   (std::string("ddcoop_suite34_") + std::string(tag) + "_" + std::to_string(stamp));
+            std::error_code ec;
+            fs::remove_all(root, ec);
+            fs::create_directories(root, ec);
+        }
+        ~TempDirGuard() {
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+        TempDirGuard(const TempDirGuard&) = delete;
+        TempDirGuard& operator=(const TempDirGuard&) = delete;
+    };
+
+    auto toBytes = [](std::string_view text) {
+        std::vector<std::byte> out;
+        out.reserve(text.size());
+        for (unsigned char c : text) {
+            out.push_back(static_cast<std::byte>(c));
+        }
+        return out;
+    };
+
+    auto writeBytes = [](const fs::path& p, const std::vector<std::byte>& bytes) {
+        std::error_code ec;
+        if (p.has_parent_path()) {
+            fs::create_directories(p.parent_path(), ec);
+        }
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        if (!bytes.empty()) {
+            out.write(reinterpret_cast<const char*>(bytes.data()),
+                      static_cast<std::streamsize>(bytes.size()));
+        }
+        out.flush();
+        return static_cast<bool>(out);
+    };
+
+    // 1. resolveAutoBackupRoot
+    {
+        CHECK_EQ(ddcoop::platform::resolveAutoBackupRoot(
+                     fs::path(R"(C:\ddcoop\backups\initial_vanilla\dd1_367500\manifest.json)")),
+                 fs::path(R"(C:\ddcoop\backups)"));
+        CHECK_EQ(ddcoop::platform::resolveAutoBackupRoot(
+                     fs::path(R"(C:\ddcoop\backups\pre_deploy_dd1_20261231T000000Z\manifest.json)")),
+                 fs::path(R"(C:\ddcoop\backups)"));
+        CHECK_EQ(ddcoop::platform::resolveAutoBackupRoot(
+                     fs::path(R"(C:\ddcoop\backups\auto_dd2_20261231T000000Z\manifest.json)")),
+                 fs::path(R"(C:\ddcoop\backups)"));
+        CHECK(ddcoop::platform::resolveAutoBackupRoot(fs::path{}).empty());
+        CHECK(ddcoop::platform::resolveAutoBackupRoot(fs::path("manifest.json")).empty());
+        CHECK(ddcoop::platform::resolveAutoBackupRoot(fs::path("onlyparent/manifest.json")).empty());
+    }
+
+    // 2. Snapshot creation skips top-level remotecache.vdf and passes verifyBackupPair
+    {
+        TempDirGuard tmp("auto_backup_snapshot");
+        const fs::path backupRoot = tmp.root / "backups";
+        const fs::path liveDir = tmp.root / "live";
+        const std::vector<std::byte> saveBytes = toBytes("AUTO_BACKUP_DD1_SAVE_V1");
+        REQUIRE(writeBytes(liveDir / "remote" / "DDDA.sav", saveBytes));
+        REQUIRE(writeBytes(liveDir / "remotecache.vdf", toBytes("dynamic-steam-cache")));
+
+        const auto snap = ddcoop::platform::createVerifiedLiveBackup(backupRoot, liveDir, "dd1", 5);
+        REQUIRE(snap.ok);
+        CHECK_EQ(snap.filesBackedUp, size_t{1});
+        CHECK(fs::exists(snap.manifestPath));
+        const auto name = snap.manifestPath.parent_path().filename().string();
+        CHECK(name.starts_with("auto_dd1_"));
+        const auto verify = ddcoop::platform::verifyBackupPair(snap.manifestPath, liveDir, "dd1");
+        CHECK(verify.ok);
+    }
+
+    // 3. Pruning keeps maxAutoBackups and never touches sibling non-auto dirs
+    {
+        TempDirGuard tmp("auto_backup_prune");
+        const fs::path backupRoot = tmp.root / "backups";
+        const fs::path liveDir = tmp.root / "live";
+        REQUIRE(writeBytes(liveDir / "remote" / "DDDA.sav", toBytes("PRUNE_TEST_SAVE")));
+
+        const fs::path initialDir = backupRoot / "initial_vanilla" / "dd1_367500";
+        const fs::path preDeployDir = backupRoot / "pre_deploy_dd1_keep";
+        const fs::path refreshedDir = backupRoot / "refreshed_dd1_keep";
+        const fs::path otherGameAuto = backupRoot / "auto_dd2_20260101T000000Z";
+        REQUIRE(writeBytes(initialDir / "sentinel.txt", toBytes("keep")));
+        REQUIRE(writeBytes(preDeployDir / "sentinel.txt", toBytes("keep")));
+        REQUIRE(writeBytes(refreshedDir / "sentinel.txt", toBytes("keep")));
+        REQUIRE(writeBytes(otherGameAuto / "sentinel.txt", toBytes("keep")));
+
+        for (int i = 0; i < 7; ++i) {
+            const auto snap = ddcoop::platform::createVerifiedLiveBackup(backupRoot, liveDir, "dd1", 5);
+            REQUIRE(snap.ok);
+        }
+
+        size_t autoDd1Count = 0;
+        for (const auto& entry : fs::directory_iterator(backupRoot)) {
+            if (!entry.is_directory()) continue;
+            if (entry.path().filename().string().starts_with("auto_dd1_")) {
+                ++autoDd1Count;
+            }
+        }
+        CHECK_EQ(autoDd1Count, size_t{5});
+        CHECK(fs::exists(initialDir / "sentinel.txt"));
+        CHECK(fs::exists(preDeployDir / "sentinel.txt"));
+        CHECK(fs::exists(refreshedDir / "sentinel.txt"));
+        CHECK(fs::exists(otherGameAuto / "sentinel.txt"));
+    }
+
+    // 4. Fail-closed checks & cleanup of partial dirs
+    {
+        TempDirGuard tmp("auto_backup_fail_closed");
+        const fs::path backupRoot = tmp.root / "backups";
+        const fs::path liveDir = tmp.root / "live";
+        const fs::path emptyLive = tmp.root / "empty_live";
+        fs::create_directories(emptyLive);
+        REQUIRE(writeBytes(liveDir / "remote" / "DDDA.sav", toBytes("SAVE")));
+
+        CHECK(!ddcoop::platform::createVerifiedLiveBackup(backupRoot, liveDir, "dd3", 5).ok);
+        CHECK(!ddcoop::platform::createVerifiedLiveBackup(liveDir, liveDir, "dd1", 5).ok);
+        CHECK(!ddcoop::platform::createVerifiedLiveBackup(liveDir / "nested_bak", liveDir, "dd1", 5).ok);
+        CHECK(!ddcoop::platform::createVerifiedLiveBackup(tmp.root, liveDir, "dd1", 5).ok);
+
+        const auto emptyRes = ddcoop::platform::createVerifiedLiveBackup(backupRoot, emptyLive, "dd1", 5);
+        CHECK(!emptyRes.ok);
+        size_t leftoverAuto = 0;
+        if (fs::exists(backupRoot)) {
+            for (const auto& entry : fs::directory_iterator(backupRoot)) {
+                if (entry.path().filename().string().starts_with("auto_dd1_")) ++leftoverAuto;
+            }
+        }
+        CHECK_EQ(leftoverAuto, size_t{0});
+    }
+}

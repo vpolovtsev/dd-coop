@@ -87,7 +87,8 @@ Dd1CoopRuntime::Dd1CoopRuntime(Dd1CoopAdapter& adapter, const Log& log,
     : adapter_(adapter), log_(log), enabledPath_(directory / L"dd_coop_test_harness.enabled"),
       commandPath_(directory / L"dd1_coop_cmd.txt"), uiPath_(directory / L"dd1_coop_ui_cmd.txt"),
       statusPath_(directory / L"dd1_coop_status.json"),
-      tempPath_(directory / L"dd1_coop_status.json.tmp") {
+      tempPath_(directory / L"dd1_coop_status.json.tmp"),
+      configPath_(directory / L"dd1_coop_config.json") {
     launchConnectLobbyId_ = platform::SteamLegacyLobby::parseConnectLobby(GetCommandLineW());
     enabled_ = harnessEnabled();
     const auto path = directory / L"dd1_coop_config.json";
@@ -199,6 +200,110 @@ bool Dd1CoopRuntime::pollHarness() noexcept {
     }
 }
 
+bool Dd1CoopRuntime::verifyOrAutoBackupDefault(bool allowAutoBackup) {
+    backupVerifiedReal_ = false;
+    const auto generation = backupGeneration_.load();
+    std::string manifest, directory, error;
+    bool verified = false;
+    bool autoCreated = false;
+    try {
+        {
+            std::lock_guard session(sessionMutex_);
+            manifest = config_.backupManifestPath;
+            directory = config_.liveSaveDir;
+        }
+        if (manifest.empty() || directory.empty()) {
+            error = "Configure backupManifestPath and liveSaveDir first";
+        } else {
+            const auto utf8Path = [](const std::string& s) {
+                return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+            };
+            const auto manifestPath = utf8Path(manifest);
+            const auto liveDir = utf8Path(directory);
+            auto result = ddcoop::platform::verifyBackupPair(manifestPath, liveDir, "dd1");
+            verified = result.ok;
+            error = std::move(result.error);
+            if (!verified && allowAutoBackup) {
+                const auto markerU8 = (enabledPath_.parent_path() / L"dd1_coop_dirty_session.marker").u8string();
+                const std::string dirtyMarkerPath(reinterpret_cast<const char*>(markerU8.data()), markerU8.size());
+                const bool dirtyOnDisk = PreSaveSanitizer::detectDirtyMarkerOnDisk(dirtyMarkerPath);
+                bool faulted = false;
+                bool safeToSnapshot = false;
+                {
+                    std::lock_guard session(sessionMutex_);
+                    faulted = dirtyOnDisk || phase_ == SaveSanitizerPhase::Faulted;
+                    safeToSnapshot = !faulted && !runner_ && !pendingStart_ &&
+                                     phase_ == SaveSanitizerPhase::Idle &&
+                                     !dd1_hooks::telemetry().riftUploadsBlocked &&
+                                     !saving() && !dd1_hooks::isCrunchWorkerBusy();
+                }
+                if (faulted) {
+                    error = "Dirty session or save fault active - restore or verify clean backup first";
+                } else if (!safeToSnapshot) {
+                    if (error.empty()) error = "Save or session active - retry once idle";
+                } else {
+                    const auto backupRoot = ddcoop::platform::resolveAutoBackupRoot(manifestPath);
+                    if (backupRoot.empty()) {
+                        error = "Could not resolve auto-backup folder from backupManifestPath";
+                    } else {
+                        const auto snap = ddcoop::platform::createVerifiedLiveBackup(backupRoot, liveDir, "dd1");
+                        if (!snap.ok) {
+                            error = snap.error;
+                        } else {
+                            ddcoop::platform::CoopUserConfig cfgCopy;
+                            std::string newManifestUtf8;
+                            bool committed = false;
+                            {
+                                std::lock_guard session(sessionMutex_);
+                                if (generation == backupGeneration_ && !saving() &&
+                                    !dd1_hooks::isCrunchWorkerBusy() && !runner_ && !pendingStart_ &&
+                                    phase_ == SaveSanitizerPhase::Idle &&
+                                    !dd1_hooks::telemetry().riftUploadsBlocked &&
+                                    !PreSaveSanitizer::detectDirtyMarkerOnDisk(dirtyMarkerPath)) {
+                                    const auto u8 = snap.manifestPath.u8string();
+                                    newManifestUtf8.assign(reinterpret_cast<const char*>(u8.data()), u8.size());
+                                    config_.backupManifestPath = newManifestUtf8;
+                                    cfgCopy = config_;
+                                    committed = true;
+                                }
+                            }
+                            if (committed) {
+                                const bool configSaved = ddcoop::platform::saveCoopUserConfig(configPath_, cfgCopy);
+                                log_.write("event=auto_backup_created ok=1 configSaved=%d files=%zu manifest=%s",
+                                           configSaved ? 1 : 0, snap.filesBackedUp, newManifestUtf8.c_str());
+                                verified = true;
+                                autoCreated = true;
+                                error.clear();
+                            } else {
+                                error = "save or session changed during backup";
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } catch (const std::exception& ex) {
+        verified = false;
+        error = std::string("backup verification failed: ") + ex.what();
+    }
+    {
+        // Hash outside the locks. A concurrent save or stop retires the result.
+        std::lock_guard session(sessionMutex_);
+        if (verified && (generation != backupGeneration_ || saving())) {
+            verified = false;
+            autoCreated = false;
+            error = "save or session changed during verification";
+        }
+        log_.write("event=verify_backup ok=%d auto=%d error=%s", verified, autoCreated ? 1 : 0, error.c_str());
+        std::lock_guard lock(statusMutex_);
+        message_ = verified ? (autoCreated ? "Auto-backup verified" : "Backup verified") : error;
+        backupError_ = std::move(error);
+        backupVerifiedReal_ = verified;
+    }
+    writeStatus();
+    return verified;
+}
+
 bool Dd1CoopRuntime::parseCommand(const std::string& line, bool harness) {
     std::istringstream input(line);
     std::string name, extra;
@@ -206,18 +311,20 @@ bool Dd1CoopRuntime::parseCommand(const std::string& line, bool harness) {
     name = lowerAscii(name);
     SessionCommand cmd{};
     int port{}, value{};
-    if (name == "verify_backup" || name == "verify_backup_default") {
+    if (name == "verify_backup_default") {
+        if (input >> extra) {
+            recordError("unexpected command arguments");
+            return false;
+        }
+        verifyOrAutoBackupDefault(true);
+        return false;
+    } else if (name == "verify_backup") {
         backupVerifiedReal_ = false;
         const auto generation = backupGeneration_.load();
         std::string manifest, directory, error;
         bool verified = false;
         try {
-            if (name == "verify_backup_default") {
-                manifest = config_.backupManifestPath;
-                directory = config_.liveSaveDir;
-                if ((input >> extra) || manifest.empty() || directory.empty())
-                    error = "Configure backupManifestPath and liveSaveDir first";
-            } else if (line.find('\0') != line.npos || !readPaths(input, manifest, directory)) {
+            if (line.find('\0') != line.npos || !readPaths(input, manifest, directory)) {
                 error = "expected manifest path and save directory";
             }
             if (error.empty()) {
@@ -238,7 +345,7 @@ bool Dd1CoopRuntime::parseCommand(const std::string& line, bool harness) {
                 verified = false;
                 error = "save or session changed during verification";
             }
-            log_.write("event=verify_backup ok=%d error=%s", verified, error.c_str());
+            log_.write("event=verify_backup ok=%d auto=0 error=%s", verified, error.c_str());
             std::lock_guard lock(statusMutex_);
             message_ = verified ? "Backup verified" : error;
             backupError_ = std::move(error);
@@ -310,6 +417,10 @@ bool Dd1CoopRuntime::parseCommand(const std::string& line, bool harness) {
         recordError("game-thread commands unavailable in read-only mode");
         writeStatus();
         return false;
+    }
+    if (!harness && (cmd.kind == Command::HostSteam || cmd.kind == Command::JoinSteam) &&
+        !backupVerifiedReal_.load()) {
+        if (!verifyOrAutoBackupDefault(true)) return false;
     }
     std::lock_guard lock(commandMutex_);
     if (commands_.size() >= 64) {

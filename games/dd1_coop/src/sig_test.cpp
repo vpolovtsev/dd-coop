@@ -1047,7 +1047,8 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
     submit("stop_coop");
     fixtureCallback();
 
-    const auto backup = dir / "backup";
+    const auto backupsRoot = dir / "backups";
+    const auto backup = backupsRoot / "initial";
     const auto manifest = backup / "manifest.json";
     const auto saves = dir / "saves";
     const auto save = saves / "remote" / "DDDA.sav";
@@ -1084,7 +1085,7 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
     // spaces in the relative path to the fixture, including the repo root.
     const auto relative = std::filesystem::relative(dir).string();
     if (!relative.empty() && relative.find_first_of(" \t") == relative.npos) {
-        submit("verify_backup " + relative + "\\backup\\manifest.json " + relative + "\\saves");
+        submit("verify_backup " + relative + "\\backups\\initial\\manifest.json " + relative + "\\saves");
         if (!has("\"backupVerifiedReal\":true")) return false;
     }
     submit(verify.substr(0, verify.size() - 1));
@@ -1440,14 +1441,58 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
     if (!logged("event=harness_quit_requested", true) || runtime.overlaySnapshot().state != "Solo" ||
         logged("event=harness_dump_requested")) return false;
     std::filesystem::remove(enabled);
-    if (!sendUi("host_steam", true) || !sendUi("status", false) || !has("\"testHarnessMode\":false") ||
-        !has("\"steamState\":\"idle\"") || !has("\"transportMode\":\"none\"") ||
-        runtime.overlaySnapshot().message != "backup_not_verified" ||
-        ddcoop::platform::SteamLegacyLobby::wrongThreadLeakCount() != leaks) return false;
+    const auto countAutoBackups = [&] {
+        size_t count = 0;
+        if (!std::filesystem::exists(backupsRoot)) return count;
+        for (const auto& entry : std::filesystem::directory_iterator(backupsRoot)) {
+            if (entry.is_directory() && entry.path().filename().string().starts_with("auto_dd1_")) ++count;
+        }
+        return count;
+    };
+    const auto dirtyMarker = dir / "dd1_coop_dirty_session.marker";
+    // UI host_steam with modified live save auto-creates a verified backup and starts lobby creation.
+    mock::reset();
+    std::ofstream(save, std::ios::binary | std::ios::trunc) << "new-save-after-load";
+    if (!sendUi("host_steam", true)) { std::puts("FAIL auto-backup sendUi host_steam"); return false; }
+    if (!sendUi("status", false)) { std::puts("FAIL auto-backup status"); return false; }
+    if (!mock::steam.result || !runtime.overlaySnapshot().backupVerifiedReal ||
+        countAutoBackups() != 1 || !has("\"testHarnessMode\":false") ||
+        !has("\"steamState\":\"creating\"") ||
+        ddcoop::platform::SteamLegacyLobby::wrongThreadLeakCount() != leaks) {
+        std::printf("FAIL auto-backup checks result=%d verified=%d count=%zu leaks=%llu/%llu\n",
+                    mock::steam.result ? 1 : 0, runtime.overlaySnapshot().backupVerifiedReal ? 1 : 0,
+                    countAutoBackups(),
+                    static_cast<unsigned long long>(ddcoop::platform::SteamLegacyLobby::wrongThreadLeakCount()),
+                    static_cast<unsigned long long>(leaks));
+        return false;
+    }
+    if (!sendUi("stop_coop", false) || runtime.overlaySnapshot().state != "Solo") {
+        std::puts("FAIL auto-backup stop_coop");
+        return false;
+    }
+    // Dirty marker on disk blocks auto-backup for both F5 and host_steam.
+    std::ofstream(save, std::ios::binary | std::ios::trunc) << "dirty-modified-save";
+    std::ofstream(dirtyMarker, std::ios::binary | std::ios::trunc) << "ddcoop-dirty-v1";
+    const auto beforeDirty = countAutoBackups();
+    if (!sendUi("verify_backup_default", false) || runtime.overlaySnapshot().backupVerifiedReal ||
+        countAutoBackups() != beforeDirty || !sendUi("host_steam", true) ||
+        runtime.overlaySnapshot().backupVerifiedReal || countAutoBackups() != beforeDirty ||
+        runtime.overlaySnapshot().state != "Solo") {
+        std::puts("FAIL dirty-marker auto-backup block");
+        return false;
+    }
+    std::filesystem::remove(dirtyMarker);
+    // Once clean, verify_backup_default auto-backs up and allows normal UDP.
     if (!sendUi("verify_backup_default", false) || !runtime.overlaySnapshot().backupVerifiedReal ||
+        countAutoBackups() != beforeDirty + 1 ||
         !sendUi(host, true) || !sendUi("set_audio_voice 1", false) || !sendUi("status", false) ||
         !has("\"transportMode\":\"udp\"") || !has("\"state\":\"Active\"") ||
-        !has("\"audioVoiceEnabled\":false")) return false;
+        !has("\"audioVoiceEnabled\":false")) {
+        std::puts("FAIL post-dirty verify_backup_default + UDP");
+        return false;
+    }
+    // Restore original fixture save so later explicit verify_backup checks match backups/initial.
+    std::ofstream(save, std::ios::binary | std::ios::trunc) << "abc";
     std::ofstream(enabled).close();
     runtime.pollHarness();
     fixtureCallback();
@@ -1740,6 +1785,7 @@ bool exerciseRuntime(dd1::Dd1CoopRuntime& runtime, const std::filesystem::path& 
     std::filesystem::remove(copy.parent_path());
     std::filesystem::remove(manifest);
     std::filesystem::remove(backup);
+    std::filesystem::remove_all(backupsRoot);
 
     // Re-latch a fault to exercise monitor shutdown independently of recovery.
     breakRestore = true;
@@ -1782,7 +1828,7 @@ bool runtimeTest(const wchar_t* executable, const std::filesystem::path& root) {
         dd1::dinput_inject::setLogger(&log);
         dd1::Dd1CoopAdapter adapter(executable, log);
         ddcoop::platform::CoopUserConfig config;
-        config.backupManifestPath = (dir / "backup" / "manifest.json").string();
+        config.backupManifestPath = (dir / "backups" / "initial" / "manifest.json").string();
         config.liveSaveDir = (dir / "saves").string();
         config.playerName = "Arisen";
         config.pawnName = "Rook";
@@ -1806,6 +1852,7 @@ bool runtimeTest(const wchar_t* executable, const std::filesystem::path& root) {
         std::wprintf(L"FAIL x86 runtime fixture: %ls\n", dir.c_str());
         return false;
     }
+    std::filesystem::remove_all(dir / "backups");
     for (const auto* name : {"fixture.log", "dd_coop_test_harness.enabled", "dd1_coop_status.json",
                              "dd1_coop_config.json", "dd1_coop_dirty_session.marker"})
         std::filesystem::remove(dir / name);

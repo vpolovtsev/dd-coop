@@ -108,7 +108,7 @@ struct Button {
     const char* command;
 };
 constexpr Button buttons[]{
-    {{310, 58, 492, 92}, L"Verify Backup   F5", "verify_backup_default"},
+    {{310, 58, 492, 92}, L"Backup & Verify   F5", "verify_backup_default"},
     {{20, 106, 250, 142}, L"Host Steam Co-op   F6", "host_steam"},
     {{262, 106, 492, 142}, L"Invite Friends   F7", "invite_steam"},
     {{398, 150, 492, 180}, L"Copy", "copy"},
@@ -202,7 +202,7 @@ struct Windows {
         SelectObject(dc, body);
         label(dc, {210, 6, 492, 49}, wide(view.state + "  /  " + view.transportMode) + L"     F9  Close", muted, DT_RIGHT);
         fill(dc, {20, 48, 492, 49}, card);
-        label(dc, {20, 58, 300, 92}, view.backupVerifiedReal ? L"BACKUP   Verified" : L"BACKUP   Verification required",
+        label(dc, {20, 58, 300, 92}, view.backupVerifiedReal ? L"BACKUP   Verified" : L"BACKUP   Auto on Host/Join",
               view.backupVerifiedReal ? mint : gold);
         const auto lobby = view.steamLobbyId ? std::to_wstring(view.steamLobbyId) : wide(view.steamState);
         label(dc, {20, 150, 390, 180}, L"Steam lobby   " + lobby + L"    (" +
@@ -234,7 +234,7 @@ struct Windows {
             label(dc, b.rect, title, toggle && checked ? mint : cmd == "host_steam" ? gold : ivory, DT_CENTER);
         }
         label(dc, {20, 450, 492, 476}, feedbackUntil > GetTickCount64() ? feedback : wide(view.message), gold);
-        label(dc, {20, 476, 492, 503}, L"F5 Verify   F6 Host   F7 Invite   F8 Callout   F9 Lobby   F10 Join", muted, DT_CENTER);
+        label(dc, {20, 476, 492, 503}, L"F5 Backup   F6 Host   F7 Invite   F8 Callout   F9 Lobby   F10 Join", muted, DT_CENTER);
     }
 
     void paint(HWND window) const {

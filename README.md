@@ -9,7 +9,7 @@ True 2–4 player Steam P2P co-op for **Dragon's Dogma: Dark Arisen** (`DDDA.exe
 3. Double-click **`Install-DDCoop.bat`**, pick **DD1**, **DD2**, or **Both**, and enter your Player Name and Main Pawn Name.
    - The installer auto-discovers your Steam game folders and `userdata` save folders (letting you choose if multiple Steam accounts exist), creates and strictly verifies an initial vanilla save backup, and deploys transactionally.
 4. Launch the game via Steam and use **`F9`** (or **`Insert`** in DD2 for the REFramework menu) to host or join a friend's lobby.
-5. **After saving in-game**, close the game and double-click **`Refresh-Backup.bat`** before your next co-op session so your verified backup stays in sync with your latest save.
+5. **Automatic save backups (no manual refresh needed)**: When you click **Host** / **Join** (or **Backup & Verify** / **`F5`**), DD1 and DD2 automatically create and SHA-256-verify a rolling backup snapshot of your current live saves (up to 5 `auto_<game>_*` snapshots) while never modifying your `initial_vanilla` backup. `Refresh-Backup.bat` is still included as an optional offline tool.
 6. To remove the mod at any time and restore any original `dinput8.dll` files, double-click **`Uninstall-DDCoop.bat`** (or run `.\scripts\release_uninstall.ps1 -Game both -RestoreVanillaSaves` to also restore your initial vanilla save backup).
 
 ## Architecture & Transport
@@ -88,13 +88,14 @@ To cleanly uninstall (removes deployed binaries, Lua scripts, configs, and runti
 ### Joining via Steam
 - Accept a Steam Overlay invite in-game (displays a 1-click **Join Invited Lobby** button) or launch with Steam's `+connect_lobby <lobbyId>` argument; both runtimes parse `+connect_lobby` for 1-click joining.
 
-### Refreshing Your Backup After Saving
-Because the save guard verifies live saves match the active backup manifest strictly, run the refresh script (with the game closed) after playing/saving solo or co-op:
+### Automatic Rolling Save Backups
+Whenever you Host/Join or press **`F5`** / click **`Backup & Verify Saves`** while no co-op session or dirty-session fault is active, DD1 and DD2 automatically snapshot your current live saves into `auto_<game>_<timestamp>` (keeping the 5 most recent snapshots), SHA-256-verify both the snapshot and live files, and update `dd*_coop_config.json`. Your original `initial_vanilla` backup is never modified.
+
+If you ever want to create a verified backup offline with the game closed, you can still run:
 
 ```powershell
 .\scripts\refresh_backup.ps1 -Game dd1   # or dd2 / both
 ```
-This backs up your current saves, verifies `--strict`, updates `dd*_coop_config.json`, and updates its hash in the deploy manifest.
 
 ## Building & Running Offline Verification
 
