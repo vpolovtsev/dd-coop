@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import math
+import re
 import shutil
 import struct
 import subprocess
@@ -975,6 +976,20 @@ def cmd_close(args: argparse.Namespace) -> int:
     return 0 if result.get("closed") else 1
 
 
+def _redact_steam_ids(text: str) -> str:
+    return re.sub(r"(userdata[\\/]+)\d+", r"\1<STEAM_ID>", text, flags=re.IGNORECASE)
+
+
+def _redact_json_strings(value: Any) -> Any:
+    if isinstance(value, str):
+        return _redact_steam_ids(value)
+    if isinstance(value, list):
+        return [_redact_json_strings(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _redact_json_strings(v) for k, v in value.items()}
+    return value
+
+
 def run_check_saves(game: str) -> dict[str, Any]:
     cfg = GAMES[game]
     if not SAVE_GUARD_CLI.is_file():
@@ -1000,7 +1015,9 @@ def run_check_saves(game: str) -> dict[str, Any]:
         text=True,
         check=False,
     )
-    output = (proc.stdout + ("\n" + proc.stderr if proc.stderr else "")).strip()
+    output = _redact_steam_ids(
+        (proc.stdout + ("\n" + proc.stderr if proc.stderr else "")).strip()
+    )
     return {
         "game": cfg.name,
         "ok": proc.returncode == 0,
@@ -1030,7 +1047,9 @@ def run_restore_saves(game: str) -> dict[str, Any]:
         text=True,
         check=False,
     )
-    output = (proc.stdout + ("\n" + proc.stderr if proc.stderr else "")).strip()
+    output = _redact_steam_ids(
+        (proc.stdout + ("\n" + proc.stderr if proc.stderr else "")).strip()
+    )
     return {
         "game": cfg.name,
         "ok": proc.returncode == 0,
@@ -1423,12 +1442,13 @@ def cmd_live_coop_test(args: argparse.Namespace) -> int:
 
     def write_result(exit_code: int) -> int:
         summary["ok"] = (exit_code == 0) and (len(errors) == 0)
-        final_rc = 0 if summary["ok"] else (exit_code or 1)
+        redacted = _redact_json_strings(summary)
+        final_rc = 0 if redacted["ok"] else (exit_code or 1)
         if args.out_json:
             out_p = Path(args.out_json)
             out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        emit(summary)
+            out_p.write_text(json.dumps(redacted, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        emit(redacted)
         return final_rc
 
     if bots_count < 1 or bots_count > 3:
@@ -1781,47 +1801,63 @@ def _enter_world_via_title_menu(
             _save_title_diag_screenshots(game, tmp_dir, summary)
         return ok_inworld, inworld_status
 
-    # DD1 (DDDA): cycle Esc (DIK 1), Space (DIK 57), Return (DIK 28) to clear the opening
-    # epigraph quote screen ("Le plaisir délicieux..." -Henri de Régnier) and title menus.
-    dd1_deadline = time.monotonic() + 60.0
+    # DD1 (DDDA):
+    #   Phase 1 (t=5..32s): send ONLY Return (DIK 28) every 2.0s to pass Title ->
+    #     Checking saved data -> Main Menu (Load Game is default-highlighted) -> Confirm.
+    #   Phase 2 (t=32..95s): if still not worldActive, send Esc (DIK 1) + 0.6s + Return (DIK 28)
+    #     every 3.0s to trigger "Skip Cutscene?" -> Yes on prologue/opening cutscenes.
+    dd1_start = time.monotonic()
+    dd1_deadline = dd1_start + 95.0
     last_dd1_status: dict[str, Any] | None = None
-    dd1_key_cycle = (
-        ("esc", 1),
-        ("space", 57),
-        ("return", 28),
-    )
-    while time.monotonic() < dd1_deadline:
-        for key_name, dik_code in dd1_key_cycle:
-            if time.monotonic() >= dd1_deadline:
-                break
-            try:
-                send_cmd_and_wait_consumed(game, f"inject_key {dik_code} 150", timeout_sec=5.0)
-                steps.append({"step": f"inject_key_{key_name}", "dik": dik_code})
-            except Exception as exc:
-                steps.append(
-                    {"step": f"inject_key_{key_name}_error", "dik": dik_code, "error": str(exc)}
-                )
-            remaining = dd1_deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            time.sleep(min(0.25, remaining))
+    diag_marks = [20, 32, 42, 60]
+    diag_taken: set[int] = set()
+    time.sleep(5.0)
 
-        remaining = dd1_deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        ok_inworld, cur_status = poll_status_until(
+    def _check_dd1(wait_sec: float) -> tuple[bool, dict[str, Any] | None]:
+        nonlocal last_dd1_status
+        ok_w, cur = poll_status_until(
             game,
-            min(1.0, max(0.5, remaining)),
+            max(0.35, wait_sec),
             lambda d: d.get("worldActive") is True and _is_nonzero_pos(d.get("localPos")),
             interval_sec=0.35,
         )
-        if cur_status is not None:
-            last_dd1_status = cur_status
-            summary["dd1_dinput_keyboard_seen"] = cur_status.get("dinputKeyboardSeen")
-            summary["dd1_skeyboard_seen"] = cur_status.get("sKeyboardSeen")
-            summary["dd1_sapp_active"] = cur_status.get("sAppActive")
-        if ok_inworld:
-            return True, cur_status
+        if cur is not None:
+            last_dd1_status = cur
+            summary["dd1_dinput_keyboard_seen"] = cur.get("dinputKeyboardSeen")
+            summary["dd1_skeyboard_seen"] = cur.get("sKeyboardSeen")
+            summary["dd1_sapp_active"] = cur.get("sAppActive")
+        return ok_w, cur
+
+    def _send_dd1_key(label: str, dik_code: int) -> None:
+        try:
+            send_cmd_and_wait_consumed(game, f"inject_key {dik_code} 150", timeout_sec=5.0)
+            steps.append({"step": f"inject_key_{label}", "dik": dik_code})
+        except Exception as exc:
+            steps.append(
+                {"step": f"inject_key_{label}_error", "dik": dik_code, "error": _redact_steam_ids(str(exc))}
+            )
+
+    while time.monotonic() < dd1_deadline:
+        elapsed = time.monotonic() - dd1_start
+        for mark in diag_marks:
+            if mark not in diag_taken and elapsed >= mark:
+                diag_taken.add(mark)
+                _capture_title_diag(win, tmp_dir / f"dd1_title_t{mark}s.png")
+
+        if elapsed < 32.0:
+            _send_dd1_key("return", 28)
+            ok_inworld, cur_status = _check_dd1(min(2.0, max(0.35, dd1_deadline - time.monotonic())))
+            if ok_inworld:
+                return True, cur_status
+        else:
+            _send_dd1_key("esc_skip", 1)
+            time.sleep(min(0.6, max(0.0, dd1_deadline - time.monotonic())))
+            if time.monotonic() >= dd1_deadline:
+                break
+            _send_dd1_key("return_skip", 28)
+            ok_inworld, cur_status = _check_dd1(min(2.4, max(0.35, dd1_deadline - time.monotonic())))
+            if ok_inworld:
+                return True, cur_status
 
     seen = last_dd1_status.get("dinputKeyboardSeen") if last_dd1_status else None
     sseen = last_dd1_status.get("sKeyboardSeen") if last_dd1_status else None
@@ -1830,7 +1866,7 @@ def _enter_world_via_title_menu(
     summary["dd1_skeyboard_seen"] = sseen
     summary["dd1_sapp_active"] = sactive
     errors.append(
-        f"dd1 did not enter live world (worldActive && nonzero localPos) within 60s (dinputKeyboardSeen={seen}, sKeyboardSeen={sseen}, sAppActive={sactive}): {last_dd1_status}"
+        f"dd1 did not enter live world (worldActive && nonzero localPos) within 95s (dinputKeyboardSeen={seen}, sKeyboardSeen={sseen}, sAppActive={sactive}): {last_dd1_status}"
     )
     _capture_title_diag(win, tmp_dir / "dd1_title_timeout.png")
     _save_title_diag_screenshots(game, tmp_dir, summary)
@@ -2055,12 +2091,13 @@ def cmd_live_inworld_test(args: argparse.Namespace) -> int:
 
     def write_result(exit_code: int) -> int:
         summary["ok"] = (exit_code == 0) and (len(errors) == 0)
-        final_rc = 0 if summary["ok"] else (exit_code or 1)
+        redacted = _redact_json_strings(summary)
+        final_rc = 0 if redacted["ok"] else (exit_code or 1)
         if args.out_json:
             out_p = Path(args.out_json)
             out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        emit(summary)
+            out_p.write_text(json.dumps(redacted, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        emit(redacted)
         return final_rc
 
     if bots_count < 1 or bots_count > 3:

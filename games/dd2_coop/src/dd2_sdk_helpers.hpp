@@ -57,9 +57,12 @@ std::optional<float> enemyHp(Object enemy);
 std::optional<Vec3> characterPosition(Object character);
 bool setEnemyHp(Object enemy, float hp);
 int32_t characterExp(Object character);
+enum class NativeRewardResult { Applied, Busy, Failed };
+NativeRewardResult addExpAndJobPoint(uint32_t charaId, int32_t xp, int32_t dcp);
 bool addExpNotice(int32_t arisenXp, int32_t pawnXp);
 bool addGetGoldNotice(int32_t gold);
 bool addGetItemNotice(int32_t itemId, int32_t count);
+void refreshCommonItems();
 std::optional<int32_t> commonLootItem(uint32_t roll);
 bool canGrantItem(int32_t itemId, int32_t count, uint32_t charaId);
 // Call only after a loot table has resolved to a verified DD2 item.
@@ -68,6 +71,15 @@ bool applyMotion(Object character, uint32_t motionId);
 bool sampleMotion(Object character, uint32_t& motionId, uint32_t& bankId);
 bool isClimbingCharacter(Object character);
 bool comebackMainPawn();
+struct FollowWake {
+    bool resetOk{}, followOk{}, navStartOk{};
+    bool pawnWarpOk{}, moveTargetOk{}, orderComeOk{};
+    std::optional<bool> naviConnect, failedToWp;
+    std::optional<float> playerNaviDist, distToPlayer;
+    std::optional<int32_t> activeOrder;
+};
+FollowWake wakeMainPawnFollow(Object character);
+FollowWake sampleMainPawnFollow(Object character);
 struct ActiveQuestState {
     uint32_t questId{};
     uint32_t stage{};
@@ -85,8 +97,10 @@ struct PawnCharacters {
     std::array<Object, 2> support{};
     unsigned count{};
     Object previous{};
+    bool listComplete{};
 };
 PawnCharacters findPawns(uintptr_t previous = 0);
+Object partyPawnCharacter(uint32_t id);
 std::optional<uint32_t> characterId(Object character);
 std::optional<std::vector<uint32_t>> readCanonicalPartyIds();
 bool isGamePlaying();

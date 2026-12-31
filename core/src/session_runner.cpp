@@ -179,6 +179,9 @@ void CoopSessionRunner::restore() {
     characters_.clear();
     pawnVoices_.clear();
     enemies_.clear();
+    emittedKillEvents_.clear();
+    pendingRetryKills_.clear();
+    retryKillContext_.clear();
     lastEnemyFrame_ = 0;
     voice_.reset();
     if (cfg_.isHost) {
@@ -688,7 +691,7 @@ bool CoopSessionRunner::dispatch(PeerId peer, std::span<const std::byte> payload
     case MessageType::EnemyKilled: {
         EnemyKilledMsg msg{};
         if (!allowed() || !decode(reader, msg)) return false;
-        applyKill(msg);
+        if (!retryKillContext_.contains(msg.eventId)) applyKill(msg);
         return true;
     }
     case MessageType::InstancedLootDrop: {
@@ -902,7 +905,16 @@ void CoopSessionRunner::tick(uint64_t nowMs) {
         }
     }
     if (cfg_.isHost) driveReseat();
-    if (session_.state() == SessionState::Active) streamActors(elapsedMs);
+    if (session_.state() == SessionState::Active) {
+        if (!pendingRetryKills_.empty() && adapter_.atSafePoint()) {
+            std::erase_if(pendingRetryKills_, [this](const EnemyKilledMsg& msg) {
+                if (!applyKill(msg)) return false;
+                retryKillContext_.erase(msg.eventId);
+                return true;
+            });
+        }
+        streamActors(elapsedMs);
+    }
 }
 
 bool CoopSessionRunner::submitLocalVoiceIntent(VoiceTriggerClass trigger, VoicePriority priority, LineKey lineKey,
@@ -990,18 +1002,29 @@ bool CoopSessionRunner::applyHit(const HitIntentMsg& intent, uint32_t nonce) {
 }
 
 bool CoopSessionRunner::applyKill(const EnemyKilledMsg& msg) {
-    const bool parked = session_.localSlots().localMainPawnMode == MainPawnMode::ParkedGhostSpeaker;
-    const auto reward = progression_.reserveEnemyKilled(msg, parked);
+    const auto retry = retryKillContext_.find(msg.eventId);
+    const bool fromRetry = retry != retryKillContext_.end();
+    const bool parked = fromRetry ? retry->second.parked :
+        session_.localSlots().localMainPawnMode == MainPawnMode::ParkedGhostSpeaker;
+    const bool nativeCredited = fromRetry ? retry->second.nativeCredited : adapter_.nativeKillCredited(msg.enemyNetId);
+    const auto reward = progression_.reserveEnemyKilled(msg, parked, nativeCredited);
     if (!reward) return false;
+    if (!fromRetry) enemies_.removeEnemy(msg.enemyNetId);
     if (!adapter_.applyLocalRewards(*reward)) {
         progression_.abortEnemyKilled(msg.eventId);
-        error("Could not apply kill rewards");
+        if (!fromRetry) {
+            if (pendingRetryKills_.size() < 64) {
+                pendingRetryKills_.push_back(msg);
+                retryKillContext_.emplace(msg.eventId, KillContext{parked, nativeCredited});
+            } else {
+                error("Kill reward retry queue full for event " + std::to_string(msg.eventId));
+            }
+        }
         return false;
     }
     progression_.commitEnemyKilled(msg.eventId);
     sanitizer_.recordProgressionForCanonicalSave(reward->arisenXp, reward->arisenDcp, reward->mainPawnXp,
                                                  reward->mainPawnDcp, reward->gold);
-    enemies_.removeEnemy(msg.enemyNetId);
     ++counters_.rewardsApplied;
     return true;
 }
@@ -1037,8 +1060,10 @@ bool CoopSessionRunner::applyQuest(const QuestSyncEventMsg& msg) {
 }
 
 bool CoopSessionRunner::emitEnemyKilled(const EnemyKilledMsg& msg) {
-    if (!cfg_.isHost || session_.state() != SessionState::Active || !applyKill(msg)) return false;
+    if (!cfg_.isHost || session_.state() != SessionState::Active || !msg.eventId ||
+        !emittedKillEvents_.insert(msg.eventId).second) return false;
     broadcast(msg);
+    applyKill(msg);
     return true;
 }
 

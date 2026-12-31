@@ -59,14 +59,15 @@ bool ProgressionTracker::recordEventId(EventHistory& history, EventId id) {
 
 std::optional<LocalRewardGrant> ProgressionTracker::processEnemyKilled(
     const EnemyKilledMsg& msg,
-    bool mainPawnParked) {
-    auto grant = reserveEnemyKilled(msg, mainPawnParked);
+    bool mainPawnParked,
+    bool localEngineCredited) {
+    auto grant = reserveEnemyKilled(msg, mainPawnParked, localEngineCredited);
     if (grant && !commitEnemyKilled(msg.eventId)) return std::nullopt;
     return grant;
 }
 
 std::optional<LocalRewardGrant> ProgressionTracker::reserveEnemyKilled(
-    const EnemyKilledMsg& msg, bool mainPawnParked) {
+    const EnemyKilledMsg& msg, bool mainPawnParked, bool localEngineCredited) {
     if (msg.eventId == 0 || kills_.seen.contains(msg.eventId) || pendingKills_.contains(msg.eventId)) {
         return std::nullopt;
     }
@@ -80,6 +81,7 @@ std::optional<LocalRewardGrant> ProgressionTracker::reserveEnemyKilled(
     grant.mainPawnDcp = grant.arisenDcp;
     grant.gold = std::min(msg.goldDropBase, caps_.maxGoldPerKill);
     grant.mainPawnWasParked = mainPawnParked;
+    grant.localEngineCredited = localEngineCredited;
     pendingKills_.emplace(grant.eventId, grant);
     return grant;
 }

@@ -7,6 +7,7 @@
 
 #include <deque>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace ddcoop::dd2 {
 
@@ -34,6 +35,9 @@ public:
     uint64_t liveTransformWrites() const noexcept { return liveTransformWrites_; }
     uint64_t liveMotionWrites() const noexcept { return liveMotionWrites_; }
     void resetCombat();
+    void clearEnemyCredit(uint16_t index);
+    void observeEnemyKill(uint16_t index);
+    bool nativeKillCredited(NetId id) const override;
     std::optional<float> guestHitBaseline(uint16_t index, sdk::Object enemy, uint32_t charaId, float prevHp) const;
     void queueEnemyDeath(const EnemyKilledMsg& kill);
     void observeQuest(const sdk::ActiveQuestState& quest, bool host);
@@ -87,13 +91,22 @@ private:
     std::unordered_map<NetId, EnemyBinding, NetIdHash> liveEnemies_;
     std::unordered_map<NetId, EnemySnapshotMsg, NetIdHash> mirroredEnemies_;
     std::unordered_map<uint16_t, float> lastHostSyncedEnemyHp_;
+    std::unordered_set<uint16_t> syncedLethal_, nativeKillObserved_;
     std::deque<EnemyKilledMsg> pendingDeaths_;
     SimTick enemyTick_{};
     void applyHostHp(NetId id, sdk::Object enemy, float hp);
     sdk::Object resolveEnemy(NetId id, std::optional<uint32_t> bindArchetype = std::nullopt);
     void cacheEnemy(const EnemySnapshotMsg& snap);
+    struct PendingNativeReward {
+        uint32_t charaId;
+        int32_t xp, dcp;
+        uint64_t eventId;
+        bool isMainPawn;
+    };
+    std::deque<PendingNativeReward> pendingNativeRewards_;
+    void flushPendingRewards();
     struct RewardTotals {
-        uint64_t arisenXp{}, arisenDcp{}, mainPawnXp{}, mainPawnDcp{}, gold{};
+        uint64_t arisenXp{}, arisenDcp{}, mainPawnXp{}, mainPawnDcp{}, goldNotified{};
         uint64_t parkedPawnXp{}, parkedPawnDcp{};
     } appliedRewards_;
     std::deque<InstancedLootRoll> appliedLoot_;
@@ -101,6 +114,7 @@ private:
     bool parkedMainPawn_{};
     bool parkingLogged_{};
     bool mainPawnParkedLive_{};
+    uint64_t postWakeDiagDueMs_{};
     uint64_t liveTransformWrites_{};
     uint64_t liveMotionWrites_{};
     // Numeric identities only. Always reacquire live components before restoration.
@@ -109,14 +123,18 @@ private:
         std::optional<uint32_t> id;
         uintptr_t ai{}, navigation{}, render{}, collision{}, hit{}, requestSet{};
         bool wasParked{};
+        bool hasDisabledSwitches() const noexcept {
+            return ai || navigation || render || collision || hit || requestSet;
+        }
     };
     Suppression main_{};
     std::array<Suppression, 2> support_{};
     std::vector<Suppression> pendingRestore_;
     // Reserved for actors spawned by the mod. Native rentals retain their own IDs.
     std::vector<uint32_t> transientCoopIds_;
-    void retryRestoration();
-    bool restore(Suppression& pawn);
+    void retryRestoration(bool stopping = false);
+    bool restore(Suppression& pawn, bool report = false);
+    void restoreOrDefer(Suppression& pawn);
     bool suppress(Suppression& pawn, sdk::Object character, bool mainPawn);
 };
 

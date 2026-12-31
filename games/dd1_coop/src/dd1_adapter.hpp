@@ -85,6 +85,7 @@ public:
     std::uint64_t audibleVoiceCount() const noexcept;
     std::vector<ddcoop::VoiceSubtitleEntry> activeSubtitles(std::uint64_t nowMs);
     void shutdownAudio() noexcept;
+    bool nativeKillCredited(ddcoop::NetId id) const override;
     bool applyLocalRewards(const ddcoop::LocalRewardGrant&) override;
     bool spawnInstancedLoot(const ddcoop::InstancedLootRoll&) override;
     bool applyQuestAdvance(const ddcoop::QuestSyncEventMsg&) override;
@@ -131,6 +132,8 @@ private:
         bool hadHp{};
     };
     std::array<HostEnemy, enemyLimit> prevHostEnemies_{};
+    std::array<bool, enemyLimit> syncedLethal_{};
+    std::array<bool, enemyLimit> nativeKillObserved_{};
     std::array<std::optional<float>, enemyLimit> prevObservedGuestHp_{}, lastSyncedEnemyHp_{};
     std::optional<ddcoop::Vec3> lastPlayerPos_;
     std::uintptr_t lastEnemyManager_{};

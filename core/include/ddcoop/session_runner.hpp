@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -144,6 +145,11 @@ private:
     PreSaveSanitizer sanitizer_;
     IngressValidator ingress_;
     ProgressionTracker progression_;
+    std::unordered_set<EventId> emittedKillEvents_;
+    std::deque<EnemyKilledMsg> pendingRetryKills_;
+    // A retry can outlive the enemy slot or a party reseat.
+    struct KillContext { bool parked, nativeCredited; };
+    std::unordered_map<EventId, KillContext> retryKillContext_;
     EnemyAuthorityRegistry enemies_;
     VoiceArbiter voice_;
     std::unordered_map<PeerId, PeerReliabilityChannel> channels_;

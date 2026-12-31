@@ -84,6 +84,26 @@ constexpr const char* kTargetTypes[]{
     "app.network.NetworkError",
     "app.network.NetworkError.ErrorCause",
     "app.OnlineState",
+    // Milestone E Stage 2A: Native rewards, items, actors & pawn AI order/navigation
+    "app.ExpDispenser",
+    "app.ExpDispenser.ExpGranter",
+    "app.JobPointCalculator",
+    "app.CharacterStatusHolder",
+    "app.HumanStatusContext",
+    "app.Human",
+    "app.Player",
+    "app.Pawn",
+    "app.ItemIDEnum",
+    "app.ItemCashParam",
+    "app.ItemManager.MoneyType",
+    "app.PawnOrderController",
+    "app.PawnOrderTargetController",
+    "app.PawnOrderData",
+    "app.NavigationAI",
+    "app.AIDecisionMaker",
+    "app.HumanNavigationController",
+    "app.AISituationAgent",
+    "app.AIBlackBoardController",
 };
 
 constexpr uint32_t kNumTargetTypes = static_cast<uint32_t>(sizeof(kTargetTypes) / sizeof(kTargetTypes[0]));

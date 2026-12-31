@@ -1,0 +1,3395 @@
+{
+  "ok": false,
+  "game": "dd2",
+  "port": 47722,
+  "bots": 3,
+  "test_save": true,
+  "test_ai_resume": true,
+  "test_rental_dismiss": true,
+  "test_vanilla_reload": true,
+  "bot_exe": "F:\\Vibe Coding Projects\\antigravity\\dd-coop\\build\\x64\\ddcoop_bot.exe",
+  "errors": [
+    "DD2 main pawn AI resume distance 0.0000m < 0.4m (before=[-473.267212, 20.8334408, -1175.58472], after=[-473.267212, 20.8334408, -1175.58472])"
+  ],
+  "join_progression": [
+    {
+      "player_id": 2,
+      "expected_humans": 2,
+      "ok": true,
+      "status": {
+        "game": "dd2",
+        "verified": true,
+        "extraPuppetActive": false,
+        "extraPuppetPos": [
+          0,
+          0,
+          0
+        ],
+        "extraPuppetName": "",
+        "transportMode": "udp",
+        "steamState": "idle",
+        "steamLobbyId": "0",
+        "steamBackend": "Unavailable",
+        "steamRelayDegraded": false,
+        "steamMembersCount": 0,
+        "launchConnectLobbyId": "0",
+        "pendingInviteLobbyId": "0",
+        "hostSpeaksIn3P": false,
+        "audioVoiceEnabled": false,
+        "audioBackend": "subtitle_only",
+        "audibleVoiceCount": 0,
+        "subtitles": [],
+        "hooksArmed": true,
+        "gatesOk": true,
+        "inGame": true,
+        "titleMenu": false,
+        "flowPhase": 27,
+        "titleEnvComplete": false,
+        "manualPlayerPresent": true,
+        "mainPawnPresent": true,
+        "supportPawnsCount": 2,
+        "localPos": [
+          -483.133026,
+          20.6039429,
+          -1167.4978
+        ],
+        "localHp": 796.797729,
+        "localMaxHp": 796.797729,
+        "localStamina": 976.60498,
+        "mainPawnPos": [
+          -481.438782,
+          20.8637924,
+          -1169.94324
+        ],
+        "mainPawnParkedLive": false,
+        "liveTransformWrites": 0,
+        "liveMotionWrites": 0,
+        "safeWarpCount": 0,
+        "vetoedSaves": 0,
+        "canonicalRentalsCount": 3,
+        "canonicalRentalIds": [
+          2283028347,
+          863242128,
+          3184685702
+        ],
+        "backupVerifiedReal": false,
+        "backupError": "",
+        "usesUniversalPosition": true,
+        "installedHooks": 10,
+        "hookDetails": [
+          {
+            "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 2
+          },
+          {
+            "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 4
+          },
+          {
+            "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 6
+          },
+          {
+            "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 8
+          },
+          {
+            "method": "app.SaveDataManager::saveGameSaveData()",
+            "installed": true,
+            "hookId": 10
+          },
+          {
+            "method": "app.PawnManager::saveGameSaveData()",
+            "installed": true,
+            "hookId": 12
+          },
+          {
+            "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+            "installed": true,
+            "hookId": 14
+          },
+          {
+            "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+            "installed": true,
+            "hookId": 16
+          },
+          {
+            "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+            "installed": true,
+            "hookId": 18
+          },
+          {
+            "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+            "installed": true,
+            "hookId": 20
+          }
+        ],
+        "updateTicks": 5744,
+        "state": "Active",
+        "epoch": 2,
+        "sessionId": 6024597692779612141,
+        "localPlayerId": 1,
+        "isHost": true,
+        "activeHumanCount": 2,
+        "slotRoles": [
+          "HostArisen",
+          "HostMainPawn",
+          "GuestArisen",
+          "GuestMainPawn"
+        ],
+        "localMainPawnMode": "LiveAI",
+        "usesExtraPuppetX": false,
+        "saveSanitizerPhase": "Idle",
+        "saveMode": "CoopIndividualSanitized",
+        "riftUploadsBlocked": true,
+        "saveWriteInProgress": false,
+        "saveManagerBusy": false,
+        "saveObserveCount": 2,
+        "blockedRiftUploads": 2,
+        "blockedOnlinePlay": 1,
+        "blockedPawnCache": 1,
+        "blockedDragonsplague": 0,
+        "connectedPeers": 1,
+        "spawnedPuppets": 2,
+        "packetsSent": 10,
+        "packetsReceived": 7,
+        "packetsRetransmitted": 0,
+        "snapshotsSent": 4,
+        "snapshotsReceived": 0,
+        "voiceGrantsApplied": 0,
+        "profilesApplied": 1,
+        "enemySnapshotsSent": 0,
+        "enemySnapshotsReceived": 0,
+        "hitsApplied": 0,
+        "climbStatesApplied": 0,
+        "lootDropsApplied": 0,
+        "questsSynced": 0,
+        "rewardsApplied": 0,
+        "rejectedSpoofs": 0,
+        "retiredLatePackets": 0,
+        "testHarnessMode": true,
+        "errors": []
+      }
+    },
+    {
+      "player_id": 3,
+      "expected_humans": 3,
+      "ok": true,
+      "status": {
+        "game": "dd2",
+        "verified": true,
+        "extraPuppetActive": false,
+        "extraPuppetPos": [
+          0,
+          0,
+          0
+        ],
+        "extraPuppetName": "",
+        "transportMode": "udp",
+        "steamState": "idle",
+        "steamLobbyId": "0",
+        "steamBackend": "Unavailable",
+        "steamRelayDegraded": false,
+        "steamMembersCount": 0,
+        "launchConnectLobbyId": "0",
+        "pendingInviteLobbyId": "0",
+        "hostSpeaksIn3P": false,
+        "audioVoiceEnabled": false,
+        "audioBackend": "subtitle_only",
+        "audibleVoiceCount": 0,
+        "subtitles": [
+          {
+            "ownerPlayerId": 2,
+            "utteranceId": 102,
+            "speakerLabel": "LiveBot2 (BotPawn2)",
+            "lineText": "Strike together and they shall fall!",
+            "directionCue": "[Ahead 1264m]",
+            "voiceTypeId": 12,
+            "pitchQ8": 0,
+            "distanceMeters": 1263.68237,
+            "remainingMs": 2812
+          }
+        ],
+        "hooksArmed": true,
+        "gatesOk": true,
+        "inGame": true,
+        "titleMenu": false,
+        "flowPhase": 27,
+        "titleEnvComplete": false,
+        "manualPlayerPresent": true,
+        "mainPawnPresent": true,
+        "supportPawnsCount": 2,
+        "localPos": [
+          -483.133026,
+          20.6039429,
+          -1167.4978
+        ],
+        "localHp": 796.797729,
+        "localMaxHp": 796.797729,
+        "localStamina": 976.60498,
+        "mainPawnPos": [
+          -481.267212,
+          20.8334408,
+          -1169.58472
+        ],
+        "mainPawnParkedLive": false,
+        "liveTransformWrites": 226,
+        "liveMotionWrites": 1,
+        "safeWarpCount": 1,
+        "vetoedSaves": 0,
+        "canonicalRentalsCount": 3,
+        "canonicalRentalIds": [
+          2283028347,
+          863242128,
+          3184685702
+        ],
+        "backupVerifiedReal": false,
+        "backupError": "",
+        "usesUniversalPosition": true,
+        "installedHooks": 10,
+        "hookDetails": [
+          {
+            "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 2
+          },
+          {
+            "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 4
+          },
+          {
+            "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 6
+          },
+          {
+            "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 8
+          },
+          {
+            "method": "app.SaveDataManager::saveGameSaveData()",
+            "installed": true,
+            "hookId": 10
+          },
+          {
+            "method": "app.PawnManager::saveGameSaveData()",
+            "installed": true,
+            "hookId": 12
+          },
+          {
+            "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+            "installed": true,
+            "hookId": 14
+          },
+          {
+            "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+            "installed": true,
+            "hookId": 16
+          },
+          {
+            "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+            "installed": true,
+            "hookId": 18
+          },
+          {
+            "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+            "installed": true,
+            "hookId": 20
+          }
+        ],
+        "updateTicks": 5972,
+        "state": "Active",
+        "epoch": 3,
+        "sessionId": 6024597692779612141,
+        "localPlayerId": 1,
+        "isHost": true,
+        "activeHumanCount": 3,
+        "slotRoles": [
+          "HostArisen",
+          "HostMainPawn",
+          "GuestArisen",
+          "GuestArisen"
+        ],
+        "localMainPawnMode": "LiveAI",
+        "usesExtraPuppetX": false,
+        "saveSanitizerPhase": "Idle",
+        "saveMode": "CoopIndividualSanitized",
+        "riftUploadsBlocked": true,
+        "saveWriteInProgress": false,
+        "saveManagerBusy": false,
+        "saveObserveCount": 2,
+        "blockedRiftUploads": 2,
+        "blockedOnlinePlay": 1,
+        "blockedPawnCache": 1,
+        "blockedDragonsplague": 0,
+        "connectedPeers": 2,
+        "spawnedPuppets": 2,
+        "packetsSent": 157,
+        "packetsReceived": 68,
+        "packetsRetransmitted": 0,
+        "snapshotsSent": 133,
+        "snapshotsReceived": 51,
+        "voiceGrantsApplied": 1,
+        "profilesApplied": 2,
+        "enemySnapshotsSent": 0,
+        "enemySnapshotsReceived": 0,
+        "hitsApplied": 0,
+        "climbStatesApplied": 0,
+        "lootDropsApplied": 0,
+        "questsSynced": 0,
+        "rewardsApplied": 0,
+        "rejectedSpoofs": 0,
+        "retiredLatePackets": 0,
+        "testHarnessMode": true,
+        "errors": []
+      }
+    },
+    {
+      "player_id": 4,
+      "expected_humans": 4,
+      "ok": true,
+      "status": {
+        "game": "dd2",
+        "verified": true,
+        "extraPuppetActive": true,
+        "extraPuppetPos": [
+          0,
+          0,
+          0
+        ],
+        "extraPuppetName": "LiveBot3",
+        "transportMode": "udp",
+        "steamState": "idle",
+        "steamLobbyId": "0",
+        "steamBackend": "Unavailable",
+        "steamRelayDegraded": false,
+        "steamMembersCount": 0,
+        "launchConnectLobbyId": "0",
+        "pendingInviteLobbyId": "0",
+        "hostSpeaksIn3P": false,
+        "audioVoiceEnabled": false,
+        "audioBackend": "subtitle_only",
+        "audibleVoiceCount": 0,
+        "subtitles": [
+          {
+            "ownerPlayerId": 3,
+            "utteranceId": 103,
+            "speakerLabel": "LiveBot3 (BotPawn3)",
+            "lineText": "I have your flank—onward!",
+            "directionCue": "[Right 4m]",
+            "voiceTypeId": 13,
+            "pitchQ8": 16,
+            "distanceMeters": 3.99846292,
+            "remainingMs": 2828
+          }
+        ],
+        "hooksArmed": true,
+        "gatesOk": true,
+        "inGame": true,
+        "titleMenu": false,
+        "flowPhase": 27,
+        "titleEnvComplete": false,
+        "manualPlayerPresent": true,
+        "mainPawnPresent": true,
+        "supportPawnsCount": 2,
+        "localPos": [
+          -483.133026,
+          20.6039429,
+          -1167.4978
+        ],
+        "localHp": 796.797729,
+        "localMaxHp": 796.797729,
+        "localStamina": 976.60498,
+        "mainPawnPos": [
+          -481.267212,
+          20.8334408,
+          -1169.58472
+        ],
+        "mainPawnParkedLive": true,
+        "liveTransformWrites": 681,
+        "liveMotionWrites": 3,
+        "safeWarpCount": 2,
+        "vetoedSaves": 0,
+        "canonicalRentalsCount": 3,
+        "canonicalRentalIds": [
+          2283028347,
+          863242128,
+          3184685702
+        ],
+        "backupVerifiedReal": false,
+        "backupError": "",
+        "usesUniversalPosition": true,
+        "installedHooks": 10,
+        "hookDetails": [
+          {
+            "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 2
+          },
+          {
+            "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 4
+          },
+          {
+            "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 6
+          },
+          {
+            "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+            "installed": true,
+            "hookId": 8
+          },
+          {
+            "method": "app.SaveDataManager::saveGameSaveData()",
+            "installed": true,
+            "hookId": 10
+          },
+          {
+            "method": "app.PawnManager::saveGameSaveData()",
+            "installed": true,
+            "hookId": 12
+          },
+          {
+            "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+            "installed": true,
+            "hookId": 14
+          },
+          {
+            "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+            "installed": true,
+            "hookId": 16
+          },
+          {
+            "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+            "installed": true,
+            "hookId": 18
+          },
+          {
+            "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+            "installed": true,
+            "hookId": 20
+          }
+        ],
+        "updateTicks": 6202,
+        "state": "Active",
+        "epoch": 4,
+        "sessionId": 6024597692779612141,
+        "localPlayerId": 1,
+        "isHost": true,
+        "activeHumanCount": 4,
+        "slotRoles": [
+          "HostArisen",
+          "GuestArisen",
+          "GuestArisen",
+          "GuestArisen"
+        ],
+        "localMainPawnMode": "ParkedGhostSpeaker",
+        "usesExtraPuppetX": true,
+        "saveSanitizerPhase": "Idle",
+        "saveMode": "CoopIndividualSanitized",
+        "riftUploadsBlocked": true,
+        "saveWriteInProgress": false,
+        "saveManagerBusy": false,
+        "saveObserveCount": 2,
+        "blockedRiftUploads": 2,
+        "blockedOnlinePlay": 1,
+        "blockedPawnCache": 1,
+        "blockedDragonsplague": 0,
+        "connectedPeers": 3,
+        "spawnedPuppets": 3,
+        "packetsSent": 543,
+        "packetsReceived": 185,
+        "packetsRetransmitted": 0,
+        "snapshotsSent": 488,
+        "snapshotsReceived": 153,
+        "voiceGrantsApplied": 2,
+        "profilesApplied": 5,
+        "enemySnapshotsSent": 0,
+        "enemySnapshotsReceived": 0,
+        "hitsApplied": 0,
+        "climbStatesApplied": 0,
+        "lootDropsApplied": 0,
+        "questsSynced": 0,
+        "rewardsApplied": 0,
+        "rejectedSpoofs": 0,
+        "retiredLatePackets": 0,
+        "testHarnessMode": true,
+        "errors": []
+      }
+    }
+  ],
+  "bot_results": [
+    {
+      "player_id": 2,
+      "returncode": 0,
+      "result": {
+        "playerId": 2,
+        "scenario": "live_peer",
+        "localConnectionNonce": 4144400663,
+        "welcomeReceived": true,
+        "sessionId": 6024597692779612141,
+        "assignedPlayerId": 2,
+        "epoch": 5,
+        "activeHumanCount": 3,
+        "slotRoles": [
+          "HostArisen",
+          "HostMainPawn",
+          "GuestArisen",
+          "GuestArisen"
+        ],
+        "reseatCommits": 4,
+        "snapshotsSent": 253,
+        "snapshotsReceived": 800,
+        "voiceGrantsReceived": 5,
+        "voiceGrantUtteranceIds": [
+          102,
+          103,
+          104,
+          204,
+          1
+        ],
+        "hasHostAnchorPos": true,
+        "hostFirstPos": [
+          -483.133,
+          20.6039,
+          -1167.5
+        ],
+        "hostLastPos": [
+          -483.133,
+          20.6039,
+          -1167.5
+        ],
+        "packetsRetransmitted": 0,
+        "errors": []
+      }
+    },
+    {
+      "player_id": 3,
+      "returncode": 0,
+      "result": {
+        "playerId": 3,
+        "scenario": "live_peer",
+        "localConnectionNonce": 4147402003,
+        "welcomeReceived": true,
+        "sessionId": 6024597692779612141,
+        "assignedPlayerId": 3,
+        "epoch": 5,
+        "activeHumanCount": 3,
+        "slotRoles": [
+          "HostArisen",
+          "HostMainPawn",
+          "GuestArisen",
+          "GuestArisen"
+        ],
+        "reseatCommits": 3,
+        "snapshotsSent": 202,
+        "snapshotsReceived": 673,
+        "voiceGrantsReceived": 4,
+        "voiceGrantUtteranceIds": [
+          103,
+          104,
+          204,
+          1
+        ],
+        "hasHostAnchorPos": true,
+        "hostFirstPos": [
+          -483.133,
+          20.6039,
+          -1167.5
+        ],
+        "hostLastPos": [
+          -483.133,
+          20.6039,
+          -1167.5
+        ],
+        "packetsRetransmitted": 0,
+        "errors": []
+      }
+    },
+    {
+      "player_id": 4,
+      "returncode": 0,
+      "result": {
+        "playerId": 4,
+        "scenario": "live_peer",
+        "localConnectionNonce": 2984307849,
+        "welcomeReceived": true,
+        "sessionId": 6024597692779612141,
+        "assignedPlayerId": 4,
+        "epoch": 4,
+        "activeHumanCount": 4,
+        "slotRoles": [
+          "HostArisen",
+          "GuestArisen",
+          "GuestArisen",
+          "GuestArisen"
+        ],
+        "reseatCommits": 1,
+        "snapshotsSent": 146,
+        "snapshotsReceived": 474,
+        "voiceGrantsReceived": 3,
+        "voiceGrantUtteranceIds": [
+          104,
+          204,
+          1
+        ],
+        "hasHostAnchorPos": true,
+        "hostFirstPos": [
+          -483.133,
+          20.6039,
+          -1167.5
+        ],
+        "hostLastPos": [
+          -483.133,
+          20.6039,
+          -1167.5
+        ],
+        "packetsRetransmitted": 0,
+        "errors": []
+      }
+    }
+  ],
+  "pre_saves": {
+    "game": "dd2",
+    "ok": true,
+    "output": "Verified 7 file(s): 0 mismatches, ALL VERIFIED"
+  },
+  "launch": {
+    "pid": 34004,
+    "hwnd": 10553328,
+    "title": "Dragon's Dogma 2",
+    "rect": [
+      952,
+      496,
+      2888,
+      1615
+    ]
+  },
+  "initial_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "transportMode": "none",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": false,
+    "titleMenu": false,
+    "flowPhase": 3,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": false,
+    "mainPawnPresent": false,
+    "supportPawnsCount": 0,
+    "localPos": [
+      0,
+      0,
+      0
+    ],
+    "localHp": 0,
+    "localMaxHp": 0,
+    "localStamina": 0,
+    "mainPawnPos": [
+      0,
+      0,
+      0
+    ],
+    "mainPawnParkedLive": false,
+    "liveTransformWrites": 0,
+    "liveMotionWrites": 0,
+    "safeWarpCount": 0,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 0,
+    "canonicalRentalIds": [],
+    "backupVerifiedReal": false,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 1,
+    "state": "Solo",
+    "epoch": 0,
+    "sessionId": 0,
+    "localPlayerId": 0,
+    "isHost": false,
+    "activeHumanCount": 0,
+    "slotRoles": [
+      "Empty",
+      "Empty",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "VanillaSinglePlayer",
+    "riftUploadsBlocked": false,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 0,
+    "blockedRiftUploads": 0,
+    "blockedOnlinePlay": 0,
+    "blockedPawnCache": 0,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "backup_verify_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "transportMode": "none",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": false,
+    "titleMenu": false,
+    "flowPhase": 3,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": false,
+    "mainPawnPresent": false,
+    "supportPawnsCount": 0,
+    "localPos": [
+      0,
+      0,
+      0
+    ],
+    "localHp": 0,
+    "localMaxHp": 0,
+    "localStamina": 0,
+    "mainPawnPos": [
+      0,
+      0,
+      0
+    ],
+    "mainPawnParkedLive": false,
+    "liveTransformWrites": 0,
+    "liveMotionWrites": 0,
+    "safeWarpCount": 0,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 0,
+    "canonicalRentalIds": [],
+    "backupVerifiedReal": true,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 23,
+    "state": "Solo",
+    "epoch": 0,
+    "sessionId": 0,
+    "localPlayerId": 0,
+    "isHost": false,
+    "activeHumanCount": 0,
+    "slotRoles": [
+      "Empty",
+      "Empty",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "VanillaSinglePlayer",
+    "riftUploadsBlocked": false,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 0,
+    "blockedRiftUploads": 0,
+    "blockedOnlinePlay": 0,
+    "blockedPawnCache": 0,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "title_menu_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "transportMode": "udp",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": false,
+    "titleMenu": true,
+    "flowPhase": 8,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": false,
+    "mainPawnPresent": false,
+    "supportPawnsCount": 0,
+    "localPos": [
+      0,
+      0,
+      0
+    ],
+    "localHp": 0,
+    "localMaxHp": 0,
+    "localStamina": 0,
+    "mainPawnPos": [
+      0,
+      0,
+      0
+    ],
+    "mainPawnParkedLive": false,
+    "liveTransformWrites": 0,
+    "liveMotionWrites": 0,
+    "safeWarpCount": 0,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 0,
+    "canonicalRentalIds": [],
+    "backupVerifiedReal": true,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 4657,
+    "state": "Active",
+    "epoch": 1,
+    "sessionId": 6024597692779612141,
+    "localPlayerId": 1,
+    "isHost": true,
+    "activeHumanCount": 1,
+    "slotRoles": [
+      "HostArisen",
+      "HostMainPawn",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "CoopIndividualSanitized",
+    "riftUploadsBlocked": true,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 0,
+    "blockedRiftUploads": 0,
+    "blockedOnlinePlay": 0,
+    "blockedPawnCache": 0,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "backup_verify_pre_host_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "transportMode": "none",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": false,
+    "titleMenu": true,
+    "flowPhase": 8,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": false,
+    "mainPawnPresent": false,
+    "supportPawnsCount": 0,
+    "localPos": [
+      0,
+      0,
+      0
+    ],
+    "localHp": 0,
+    "localMaxHp": 0,
+    "localStamina": 0,
+    "mainPawnPos": [
+      0,
+      0,
+      0
+    ],
+    "mainPawnParkedLive": false,
+    "liveTransformWrites": 0,
+    "liveMotionWrites": 0,
+    "safeWarpCount": 0,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 0,
+    "canonicalRentalIds": [],
+    "backupVerifiedReal": true,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 4608,
+    "state": "Solo",
+    "epoch": 0,
+    "sessionId": 0,
+    "localPlayerId": 0,
+    "isHost": false,
+    "activeHumanCount": 0,
+    "slotRoles": [
+      "Empty",
+      "Empty",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "VanillaSinglePlayer",
+    "riftUploadsBlocked": false,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 0,
+    "blockedRiftUploads": 0,
+    "blockedOnlinePlay": 0,
+    "blockedPawnCache": 0,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "test_gates_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "transportMode": "none",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": false,
+    "titleMenu": true,
+    "flowPhase": 8,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": false,
+    "mainPawnPresent": false,
+    "supportPawnsCount": 0,
+    "localPos": [
+      0,
+      0,
+      0
+    ],
+    "localHp": 0,
+    "localMaxHp": 0,
+    "localStamina": 0,
+    "mainPawnPos": [
+      0,
+      0,
+      0
+    ],
+    "mainPawnParkedLive": false,
+    "liveTransformWrites": 0,
+    "liveMotionWrites": 0,
+    "safeWarpCount": 0,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 0,
+    "canonicalRentalIds": [],
+    "backupVerifiedReal": true,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 4627,
+    "state": "Solo",
+    "epoch": 0,
+    "sessionId": 0,
+    "localPlayerId": 0,
+    "isHost": false,
+    "activeHumanCount": 0,
+    "slotRoles": [
+      "Empty",
+      "Empty",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "VanillaSinglePlayer",
+    "riftUploadsBlocked": false,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 0,
+    "blockedRiftUploads": 0,
+    "blockedOnlinePlay": 0,
+    "blockedPawnCache": 0,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "host_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "transportMode": "udp",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": false,
+    "titleMenu": true,
+    "flowPhase": 8,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": false,
+    "mainPawnPresent": false,
+    "supportPawnsCount": 0,
+    "localPos": [
+      0,
+      0,
+      0
+    ],
+    "localHp": 0,
+    "localMaxHp": 0,
+    "localStamina": 0,
+    "mainPawnPos": [
+      0,
+      0,
+      0
+    ],
+    "mainPawnParkedLive": false,
+    "liveTransformWrites": 0,
+    "liveMotionWrites": 0,
+    "safeWarpCount": 0,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 0,
+    "canonicalRentalIds": [],
+    "backupVerifiedReal": true,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 4645,
+    "state": "Active",
+    "epoch": 1,
+    "sessionId": 6024597692779612141,
+    "localPlayerId": 1,
+    "isHost": true,
+    "activeHumanCount": 1,
+    "slotRoles": [
+      "HostArisen",
+      "HostMainPawn",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "CoopIndividualSanitized",
+    "riftUploadsBlocked": true,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 0,
+    "blockedRiftUploads": 0,
+    "blockedOnlinePlay": 0,
+    "blockedPawnCache": 0,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "title_entry_steps": [
+    {
+      "step": "wait_title_env",
+      "ok": true,
+      "titleEnvComplete": true,
+      "flowPhase": 8
+    },
+    {
+      "step": "start_latest_sent"
+    }
+  ],
+  "title_env_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "transportMode": "udp",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": false,
+    "titleMenu": true,
+    "flowPhase": 8,
+    "titleEnvComplete": true,
+    "manualPlayerPresent": false,
+    "mainPawnPresent": false,
+    "supportPawnsCount": 0,
+    "localPos": [
+      0,
+      0,
+      0
+    ],
+    "localHp": 0,
+    "localMaxHp": 0,
+    "localStamina": 0,
+    "mainPawnPos": [
+      0,
+      0,
+      0
+    ],
+    "mainPawnParkedLive": false,
+    "liveTransformWrites": 0,
+    "liveMotionWrites": 0,
+    "safeWarpCount": 0,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 0,
+    "canonicalRentalIds": [],
+    "backupVerifiedReal": true,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 4784,
+    "state": "Active",
+    "epoch": 1,
+    "sessionId": 6024597692779612141,
+    "localPlayerId": 1,
+    "isHost": true,
+    "activeHumanCount": 1,
+    "slotRoles": [
+      "HostArisen",
+      "HostMainPawn",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "CoopIndividualSanitized",
+    "riftUploadsBlocked": true,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 0,
+    "blockedRiftUploads": 0,
+    "blockedOnlinePlay": 0,
+    "blockedPawnCache": 0,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "inworld_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "transportMode": "udp",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": true,
+    "titleMenu": false,
+    "flowPhase": 27,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": true,
+    "mainPawnPresent": true,
+    "supportPawnsCount": 2,
+    "localPos": [
+      -483.133026,
+      20.6039429,
+      -1167.4978
+    ],
+    "localHp": 796.797729,
+    "localMaxHp": 796.797729,
+    "localStamina": 976.60498,
+    "mainPawnPos": [
+      -481.749298,
+      20.9010544,
+      -1170.59204
+    ],
+    "mainPawnParkedLive": false,
+    "liveTransformWrites": 0,
+    "liveMotionWrites": 0,
+    "safeWarpCount": 0,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 3,
+    "canonicalRentalIds": [
+      2283028347,
+      863242128,
+      3184685702
+    ],
+    "backupVerifiedReal": false,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 5734,
+    "state": "Active",
+    "epoch": 1,
+    "sessionId": 6024597692779612141,
+    "localPlayerId": 1,
+    "isHost": true,
+    "activeHumanCount": 1,
+    "slotRoles": [
+      "HostArisen",
+      "HostMainPawn",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "CoopIndividualSanitized",
+    "riftUploadsBlocked": true,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 2,
+    "blockedRiftUploads": 2,
+    "blockedOnlinePlay": 1,
+    "blockedPawnCache": 1,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 0,
+    "packetsReceived": 0,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 0,
+    "snapshotsReceived": 0,
+    "voiceGrantsApplied": 0,
+    "profilesApplied": 0,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "inworld_loaded": true,
+  "dd2_inworld_live_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": true,
+    "extraPuppetPos": [
+      -486.754089,
+      20.6039429,
+      -1165.802
+    ],
+    "extraPuppetName": "LiveBot3",
+    "transportMode": "udp",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [
+      {
+        "ownerPlayerId": 3,
+        "utteranceId": 103,
+        "speakerLabel": "LiveBot3 (BotPawn3)",
+        "lineText": "I have your flank—onward!",
+        "directionCue": "[Right 4m]",
+        "voiceTypeId": 13,
+        "pitchQ8": 16,
+        "distanceMeters": 3.99846292,
+        "remainingMs": 1218
+      },
+      {
+        "ownerPlayerId": 4,
+        "utteranceId": 104,
+        "speakerLabel": "LiveBot4 (BotPawn4)",
+        "lineText": "Strength in numbers, Arisen!",
+        "directionCue": "[Ahead 4m]",
+        "voiceTypeId": 14,
+        "pitchQ8": 32,
+        "distanceMeters": 4.49876785,
+        "remainingMs": 4375
+      }
+    ],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": true,
+    "titleMenu": false,
+    "flowPhase": 27,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": true,
+    "mainPawnPresent": true,
+    "supportPawnsCount": 2,
+    "localPos": [
+      -483.133026,
+      20.6039429,
+      -1167.4978
+    ],
+    "localHp": 796.797729,
+    "localMaxHp": 796.797729,
+    "localStamina": 976.60498,
+    "mainPawnPos": [
+      -481.267212,
+      20.8334408,
+      -1169.58472
+    ],
+    "mainPawnParkedLive": true,
+    "liveTransformWrites": 923,
+    "liveMotionWrites": 4,
+    "safeWarpCount": 3,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 3,
+    "canonicalRentalIds": [
+      2283028347,
+      863242128,
+      3184685702
+    ],
+    "backupVerifiedReal": false,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 6323,
+    "state": "Active",
+    "epoch": 4,
+    "sessionId": 6024597692779612141,
+    "localPlayerId": 1,
+    "isHost": true,
+    "activeHumanCount": 4,
+    "slotRoles": [
+      "HostArisen",
+      "GuestArisen",
+      "GuestArisen",
+      "GuestArisen"
+    ],
+    "localMainPawnMode": "ParkedGhostSpeaker",
+    "usesExtraPuppetX": true,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "CoopIndividualSanitized",
+    "riftUploadsBlocked": true,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 2,
+    "blockedRiftUploads": 2,
+    "blockedOnlinePlay": 1,
+    "blockedPawnCache": 1,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 3,
+    "spawnedPuppets": 3,
+    "packetsSent": 797,
+    "packetsReceived": 264,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 738,
+    "snapshotsReceived": 230,
+    "voiceGrantsApplied": 3,
+    "profilesApplied": 5,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "online_test_before_ticks": 6394,
+  "online_test_before_online": 1,
+  "online_test_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": true,
+    "extraPuppetPos": [
+      -480.334381,
+      20.6039429,
+      -1170.35571
+    ],
+    "extraPuppetName": "LiveBot3",
+    "transportMode": "udp",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [
+      {
+        "ownerPlayerId": 4,
+        "utteranceId": 104,
+        "speakerLabel": "LiveBot4 (BotPawn4)",
+        "lineText": "Strength in numbers, Arisen!",
+        "directionCue": "[Ahead 4m]",
+        "voiceTypeId": 14,
+        "pitchQ8": 32,
+        "distanceMeters": 4.49876785,
+        "remainingMs": 1266
+      }
+    ],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": true,
+    "titleMenu": false,
+    "flowPhase": 27,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": true,
+    "mainPawnPresent": true,
+    "supportPawnsCount": 2,
+    "localPos": [
+      -483.133026,
+      20.6039429,
+      -1167.4978
+    ],
+    "localHp": 796.797729,
+    "localMaxHp": 796.797729,
+    "localStamina": 976.60498,
+    "mainPawnPos": [
+      -473.267212,
+      20.8334408,
+      -1175.58472
+    ],
+    "mainPawnParkedLive": true,
+    "liveTransformWrites": 1391,
+    "liveMotionWrites": 4,
+    "safeWarpCount": 3,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 3,
+    "canonicalRentalIds": [
+      2283028347,
+      863242128,
+      3184685702
+    ],
+    "backupVerifiedReal": false,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 6557,
+    "state": "Active",
+    "epoch": 4,
+    "sessionId": 6024597692779612141,
+    "localPlayerId": 1,
+    "isHost": true,
+    "activeHumanCount": 4,
+    "slotRoles": [
+      "HostArisen",
+      "GuestArisen",
+      "GuestArisen",
+      "GuestArisen"
+    ],
+    "localMainPawnMode": "ParkedGhostSpeaker",
+    "usesExtraPuppetX": true,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "CoopIndividualSanitized",
+    "riftUploadsBlocked": true,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 2,
+    "blockedRiftUploads": 3,
+    "blockedOnlinePlay": 2,
+    "blockedPawnCache": 1,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 3,
+    "spawnedPuppets": 3,
+    "packetsSent": 1291,
+    "packetsReceived": 422,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 1227,
+    "snapshotsReceived": 380,
+    "voiceGrantsApplied": 3,
+    "profilesApplied": 5,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "rental_dismiss": {
+    "before_ids": [
+      2283028347,
+      863242128,
+      3184685702
+    ],
+    "after_ids": [
+      2283028347,
+      3184685702
+    ],
+    "ok": true
+  },
+  "autosave_before_count": 4,
+  "autosave_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": true,
+    "extraPuppetPos": [
+      -479.368683,
+      20.6039429,
+      -1168.85046
+    ],
+    "extraPuppetName": "LiveBot3",
+    "transportMode": "udp",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [
+      {
+        "ownerPlayerId": 4,
+        "utteranceId": 104,
+        "speakerLabel": "LiveBot4 (BotPawn4)",
+        "lineText": "Strength in numbers, Arisen!",
+        "directionCue": "[Ahead 4m]",
+        "voiceTypeId": 14,
+        "pitchQ8": 32,
+        "distanceMeters": 4.49876785,
+        "remainingMs": 766
+      }
+    ],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": true,
+    "titleMenu": false,
+    "flowPhase": 27,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": true,
+    "mainPawnPresent": true,
+    "supportPawnsCount": 1,
+    "localPos": [
+      -483.133026,
+      20.6039429,
+      -1167.4978
+    ],
+    "localHp": 796.797729,
+    "localMaxHp": 796.797729,
+    "localStamina": 976.60498,
+    "mainPawnPos": [
+      -473.267212,
+      20.8334408,
+      -1175.58472
+    ],
+    "mainPawnParkedLive": true,
+    "liveTransformWrites": 1443,
+    "liveMotionWrites": 5,
+    "safeWarpCount": 4,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 2,
+    "canonicalRentalIds": [
+      2283028347,
+      3184685702
+    ],
+    "backupVerifiedReal": false,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 6595,
+    "state": "Active",
+    "epoch": 4,
+    "sessionId": 6024597692779612141,
+    "localPlayerId": 1,
+    "isHost": true,
+    "activeHumanCount": 4,
+    "slotRoles": [
+      "HostArisen",
+      "GuestArisen",
+      "GuestArisen",
+      "GuestArisen"
+    ],
+    "localMainPawnMode": "ParkedGhostSpeaker",
+    "usesExtraPuppetX": true,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "CoopIndividualSanitized",
+    "riftUploadsBlocked": true,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": true,
+    "saveObserveCount": 6,
+    "blockedRiftUploads": 3,
+    "blockedOnlinePlay": 2,
+    "blockedPawnCache": 1,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 3,
+    "spawnedPuppets": 3,
+    "packetsSent": 1370,
+    "packetsReceived": 447,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 1305,
+    "snapshotsReceived": 404,
+    "voiceGrantsApplied": 3,
+    "profilesApplied": 5,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "post_save_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": true,
+    "extraPuppetPos": [
+      -479.368683,
+      20.6039429,
+      -1168.85046
+    ],
+    "extraPuppetName": "LiveBot3",
+    "transportMode": "udp",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [
+      {
+        "ownerPlayerId": 4,
+        "utteranceId": 104,
+        "speakerLabel": "LiveBot4 (BotPawn4)",
+        "lineText": "Strength in numbers, Arisen!",
+        "directionCue": "[Ahead 4m]",
+        "voiceTypeId": 14,
+        "pitchQ8": 32,
+        "distanceMeters": 4.49876785,
+        "remainingMs": 766
+      }
+    ],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": true,
+    "titleMenu": false,
+    "flowPhase": 27,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": true,
+    "mainPawnPresent": true,
+    "supportPawnsCount": 1,
+    "localPos": [
+      -483.133026,
+      20.6039429,
+      -1167.4978
+    ],
+    "localHp": 796.797729,
+    "localMaxHp": 796.797729,
+    "localStamina": 976.60498,
+    "mainPawnPos": [
+      -473.267212,
+      20.8334408,
+      -1175.58472
+    ],
+    "mainPawnParkedLive": true,
+    "liveTransformWrites": 1443,
+    "liveMotionWrites": 5,
+    "safeWarpCount": 4,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 2,
+    "canonicalRentalIds": [
+      2283028347,
+      3184685702
+    ],
+    "backupVerifiedReal": false,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 6595,
+    "state": "Active",
+    "epoch": 4,
+    "sessionId": 6024597692779612141,
+    "localPlayerId": 1,
+    "isHost": true,
+    "activeHumanCount": 4,
+    "slotRoles": [
+      "HostArisen",
+      "GuestArisen",
+      "GuestArisen",
+      "GuestArisen"
+    ],
+    "localMainPawnMode": "ParkedGhostSpeaker",
+    "usesExtraPuppetX": true,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "CoopIndividualSanitized",
+    "riftUploadsBlocked": true,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": true,
+    "saveObserveCount": 6,
+    "blockedRiftUploads": 3,
+    "blockedOnlinePlay": 2,
+    "blockedPawnCache": 1,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 3,
+    "spawnedPuppets": 3,
+    "packetsSent": 1370,
+    "packetsReceived": 447,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 1305,
+    "snapshotsReceived": 404,
+    "voiceGrantsApplied": 3,
+    "profilesApplied": 5,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "voice_before_grants": 4,
+  "voice_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": true,
+    "extraPuppetPos": [
+      -487.109924,
+      20.6039429,
+      -1167.07947
+    ],
+    "extraPuppetName": "LiveBot3",
+    "transportMode": "udp",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [
+      {
+        "ownerPlayerId": 4,
+        "utteranceId": 204,
+        "speakerLabel": "LiveBot4 (BotPawn4)",
+        "lineText": "Stay vigilant—this terrain may hide traps.",
+        "directionCue": "[Right 4m]",
+        "voiceTypeId": 14,
+        "pitchQ8": 32,
+        "distanceMeters": 4.49998522,
+        "remainingMs": 1234
+      },
+      {
+        "ownerPlayerId": 1,
+        "utteranceId": 1,
+        "speakerLabel": "Arisen (MainPawn)",
+        "lineText": "Watch yourself! The foe prepares a heavy blow!",
+        "directionCue": "[Self]",
+        "voiceTypeId": 17,
+        "pitchQ8": -73,
+        "distanceMeters": 0,
+        "remainingMs": 4453
+      }
+    ],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": true,
+    "titleMenu": false,
+    "flowPhase": 27,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": true,
+    "mainPawnPresent": true,
+    "supportPawnsCount": 1,
+    "localPos": [
+      -483.133026,
+      20.6039429,
+      -1167.4978
+    ],
+    "localHp": 796.797729,
+    "localMaxHp": 796.797729,
+    "localStamina": 976.60498,
+    "mainPawnPos": [
+      -473.267212,
+      20.8334408,
+      -1175.58472
+    ],
+    "mainPawnParkedLive": true,
+    "liveTransformWrites": 1726,
+    "liveMotionWrites": 5,
+    "safeWarpCount": 4,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 2,
+    "canonicalRentalIds": [
+      2283028347,
+      3184685702
+    ],
+    "backupVerifiedReal": false,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 6878,
+    "state": "Active",
+    "epoch": 4,
+    "sessionId": 6024597692779612141,
+    "localPlayerId": 1,
+    "isHost": true,
+    "activeHumanCount": 4,
+    "slotRoles": [
+      "HostArisen",
+      "GuestArisen",
+      "GuestArisen",
+      "GuestArisen"
+    ],
+    "localMainPawnMode": "ParkedGhostSpeaker",
+    "usesExtraPuppetX": true,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "CoopIndividualSanitized",
+    "riftUploadsBlocked": true,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 6,
+    "blockedRiftUploads": 3,
+    "blockedOnlinePlay": 2,
+    "blockedPawnCache": 1,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 3,
+    "spawnedPuppets": 3,
+    "packetsSent": 1969,
+    "packetsReceived": 638,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 1892,
+    "snapshotsReceived": 585,
+    "voiceGrantsApplied": 5,
+    "profilesApplied": 5,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "post_leave_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "transportMode": "udp",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [
+      {
+        "ownerPlayerId": 4,
+        "utteranceId": 204,
+        "speakerLabel": "LiveBot4 (BotPawn4)",
+        "lineText": "Stay vigilant—this terrain may hide traps.",
+        "directionCue": "[Right 4m]",
+        "voiceTypeId": 14,
+        "pitchQ8": 32,
+        "distanceMeters": 4.49998522,
+        "remainingMs": 875
+      },
+      {
+        "ownerPlayerId": 1,
+        "utteranceId": 1,
+        "speakerLabel": "Arisen (MainPawn)",
+        "lineText": "Watch yourself! The foe prepares a heavy blow!",
+        "directionCue": "[Self]",
+        "voiceTypeId": 17,
+        "pitchQ8": -73,
+        "distanceMeters": 0,
+        "remainingMs": 4094
+      }
+    ],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": true,
+    "titleMenu": false,
+    "flowPhase": 27,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": true,
+    "mainPawnPresent": true,
+    "supportPawnsCount": 1,
+    "localPos": [
+      -483.133026,
+      20.6039429,
+      -1167.4978
+    ],
+    "localHp": 796.797729,
+    "localMaxHp": 796.797729,
+    "localStamina": 976.60498,
+    "mainPawnPos": [
+      -473.267212,
+      20.8334408,
+      -1175.58472
+    ],
+    "mainPawnParkedLive": false,
+    "liveTransformWrites": 1750,
+    "liveMotionWrites": 6,
+    "safeWarpCount": 5,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 2,
+    "canonicalRentalIds": [
+      2283028347,
+      3184685702
+    ],
+    "backupVerifiedReal": false,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 6905,
+    "state": "Active",
+    "epoch": 5,
+    "sessionId": 6024597692779612141,
+    "localPlayerId": 1,
+    "isHost": true,
+    "activeHumanCount": 3,
+    "slotRoles": [
+      "HostArisen",
+      "HostMainPawn",
+      "GuestArisen",
+      "GuestArisen"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "CoopIndividualSanitized",
+    "riftUploadsBlocked": true,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 6,
+    "blockedRiftUploads": 3,
+    "blockedOnlinePlay": 2,
+    "blockedPawnCache": 1,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 2,
+    "spawnedPuppets": 2,
+    "packetsSent": 2018,
+    "packetsReceived": 654,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 1936,
+    "snapshotsReceived": 598,
+    "voiceGrantsApplied": 5,
+    "profilesApplied": 7,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "stop_coop_status": {
+    "game": "dd2",
+    "verified": true,
+    "extraPuppetActive": false,
+    "extraPuppetPos": [
+      0,
+      0,
+      0
+    ],
+    "extraPuppetName": "",
+    "transportMode": "none",
+    "steamState": "idle",
+    "steamLobbyId": "0",
+    "steamBackend": "Unavailable",
+    "steamRelayDegraded": false,
+    "steamMembersCount": 0,
+    "launchConnectLobbyId": "0",
+    "pendingInviteLobbyId": "0",
+    "hostSpeaksIn3P": false,
+    "audioVoiceEnabled": false,
+    "audioBackend": "subtitle_only",
+    "audibleVoiceCount": 0,
+    "subtitles": [],
+    "hooksArmed": true,
+    "gatesOk": true,
+    "inGame": true,
+    "titleMenu": false,
+    "flowPhase": 27,
+    "titleEnvComplete": false,
+    "manualPlayerPresent": true,
+    "mainPawnPresent": true,
+    "supportPawnsCount": 1,
+    "localPos": [
+      -483.133026,
+      20.6039429,
+      -1167.4978
+    ],
+    "localHp": 796.797729,
+    "localMaxHp": 796.797729,
+    "localStamina": 976.60498,
+    "mainPawnPos": [
+      -473.267212,
+      20.8334408,
+      -1175.58472
+    ],
+    "mainPawnParkedLive": false,
+    "liveTransformWrites": 1757,
+    "liveMotionWrites": 6,
+    "safeWarpCount": 5,
+    "vetoedSaves": 0,
+    "canonicalRentalsCount": 2,
+    "canonicalRentalIds": [
+      2283028347,
+      3184685702
+    ],
+    "backupVerifiedReal": false,
+    "backupError": "",
+    "usesUniversalPosition": true,
+    "installedHooks": 10,
+    "hookDetails": [
+      {
+        "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 2
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 4
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 6
+      },
+      {
+        "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+        "installed": true,
+        "hookId": 8
+      },
+      {
+        "method": "app.SaveDataManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 10
+      },
+      {
+        "method": "app.PawnManager::saveGameSaveData()",
+        "installed": true,
+        "hookId": 12
+      },
+      {
+        "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+        "installed": true,
+        "hookId": 14
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 16
+      },
+      {
+        "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+        "installed": true,
+        "hookId": 18
+      },
+      {
+        "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+        "installed": true,
+        "hookId": 20
+      }
+    ],
+    "updateTicks": 6937,
+    "state": "Solo",
+    "epoch": 0,
+    "sessionId": 0,
+    "localPlayerId": 0,
+    "isHost": false,
+    "activeHumanCount": 0,
+    "slotRoles": [
+      "Empty",
+      "Empty",
+      "Empty",
+      "Empty"
+    ],
+    "localMainPawnMode": "LiveAI",
+    "usesExtraPuppetX": false,
+    "saveSanitizerPhase": "Idle",
+    "saveMode": "VanillaSinglePlayer",
+    "riftUploadsBlocked": false,
+    "saveWriteInProgress": false,
+    "saveManagerBusy": false,
+    "saveObserveCount": 6,
+    "blockedRiftUploads": 3,
+    "blockedOnlinePlay": 2,
+    "blockedPawnCache": 1,
+    "blockedDragonsplague": 0,
+    "connectedPeers": 0,
+    "spawnedPuppets": 0,
+    "packetsSent": 2031,
+    "packetsReceived": 659,
+    "packetsRetransmitted": 0,
+    "snapshotsSent": 1947,
+    "snapshotsReceived": 601,
+    "voiceGrantsApplied": 5,
+    "profilesApplied": 7,
+    "enemySnapshotsSent": 0,
+    "enemySnapshotsReceived": 0,
+    "hitsApplied": 0,
+    "climbStatesApplied": 0,
+    "lootDropsApplied": 0,
+    "questsSynced": 0,
+    "rewardsApplied": 0,
+    "rejectedSpoofs": 0,
+    "retiredLatePackets": 0,
+    "testHarnessMode": true,
+    "errors": []
+  },
+  "ai_resume": {
+    "before_pos": [
+      -473.267212,
+      20.8334408,
+      -1175.58472
+    ],
+    "after_pos": [
+      -473.267212,
+      20.8334408,
+      -1175.58472
+    ],
+    "distance_m": 0.0,
+    "ok": false
+  },
+  "close": {
+    "closed": true,
+    "was_running": true,
+    "game": "dd2",
+    "pids": [
+      34004
+    ],
+    "method": "in_process_harness_quit",
+    "remaining_pids": []
+  },
+  "vanilla_reload": {
+    "post_coop_live_hashes": {
+      "91511913207": {
+        "size": 4703,
+        "sha256": "e28a9df943349134f44754ff8fc0b484e889369a75e988c1c40c3fe7cf4d53bc"
+      },
+      "remote/win64_save/data00-1.bin": {
+        "size": 329948,
+        "sha256": "875449606b4f31e8ec8fc171ea4d5c35f516fdfa5fbe7e32b9ba13eb70fd44a1"
+      },
+      "remote/win64_save/data000.bin": {
+        "size": 2850428,
+        "sha256": "426d21f3687ed130655de9f294f9f6404283fd545542fa9be8a8b622f568a362"
+      },
+      "remote/win64_save/data001Slot.bin": {
+        "size": 2718828,
+        "sha256": "615285680b4d1cd1e269b1e6c44b2fdb793fda880188f5652aadfa94dad7ae3d"
+      },
+      "remote/win64_save/data005Slot.bin": {
+        "size": 428780,
+        "sha256": "bd5a55405b8fcff92e1a8663481689168d707f778257971b59fe8d0a3d9bd5a9"
+      },
+      "remote/win64_save/data006Slot.bin": {
+        "size": 428780,
+        "sha256": "9872c113b6420fba59684cfb7374fefc6251243eda2096ce1d5051f82e29946f"
+      },
+      "remote/win64_save/data009Slot.bin": {
+        "size": 428780,
+        "sha256": "c3e243492948775868186cd572efaf36d2858fd82d77929d3cee542cf26e5525"
+      },
+      "remotecache.vdf": {
+        "size": 1660,
+        "sha256": "2611f161bedd42c5e3efebdaeb9cf1224e3b8900291570c24da139df4bceb155"
+      }
+    },
+    "differs_from_vanilla": true,
+    "expected_post_coop_ids": [
+      2283028347,
+      3184685702
+    ],
+    "unmodded_boot_ok": false,
+    "solo_reload_ok": true,
+    "unmodded_boot_skipped": "requires_--allow-unmodded-boot",
+    "reload_status": {
+      "game": "dd2",
+      "verified": true,
+      "extraPuppetActive": false,
+      "extraPuppetPos": [
+        0,
+        0,
+        0
+      ],
+      "extraPuppetName": "",
+      "transportMode": "none",
+      "steamState": "idle",
+      "steamLobbyId": "0",
+      "steamBackend": "Unavailable",
+      "steamRelayDegraded": false,
+      "steamMembersCount": 0,
+      "launchConnectLobbyId": "0",
+      "pendingInviteLobbyId": "0",
+      "hostSpeaksIn3P": false,
+      "audioVoiceEnabled": false,
+      "audioBackend": "subtitle_only",
+      "audibleVoiceCount": 0,
+      "subtitles": [],
+      "hooksArmed": true,
+      "gatesOk": true,
+      "inGame": true,
+      "titleMenu": false,
+      "flowPhase": 27,
+      "titleEnvComplete": false,
+      "manualPlayerPresent": true,
+      "mainPawnPresent": true,
+      "supportPawnsCount": 1,
+      "localPos": [
+        -483.133026,
+        20.6039429,
+        -1167.4978
+      ],
+      "localHp": 796.797729,
+      "localMaxHp": 796.797729,
+      "localStamina": 976.60498,
+      "mainPawnPos": [
+        -481.267212,
+        20.8334408,
+        -1169.58472
+      ],
+      "mainPawnParkedLive": false,
+      "liveTransformWrites": 0,
+      "liveMotionWrites": 0,
+      "safeWarpCount": 0,
+      "vetoedSaves": 0,
+      "canonicalRentalsCount": 2,
+      "canonicalRentalIds": [
+        2283028347,
+        3184685702
+      ],
+      "backupVerifiedReal": false,
+      "backupError": "",
+      "usesUniversalPosition": true,
+      "installedHooks": 10,
+      "hookDetails": [
+        {
+          "method": "app.SaveDataManager::requestSave(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+          "installed": true,
+          "hookId": 2
+        },
+        {
+          "method": "app.SaveDataManager::requestSaveAuto(app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+          "installed": true,
+          "hookId": 4
+        },
+        {
+          "method": "app.SaveDataManager::requestSaveManual(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+          "installed": true,
+          "hookId": 6
+        },
+        {
+          "method": "app.SaveDataManager::requestSaveSlot(System.Int32,app.SaveDataManager.SaveLoadRequestArgs,System.UInt32[])",
+          "installed": true,
+          "hookId": 8
+        },
+        {
+          "method": "app.SaveDataManager::saveGameSaveData()",
+          "installed": true,
+          "hookId": 10
+        },
+        {
+          "method": "app.PawnManager::saveGameSaveData()",
+          "installed": true,
+          "hookId": 12
+        },
+        {
+          "method": "app.NetworkManager::requestOnlinePlay(System.Action,System.Action`1<app.network.NetworkError.ErrorCause>,System.Boolean,System.Boolean)",
+          "installed": true,
+          "hookId": 14
+        },
+        {
+          "method": "app.OnlinePawnCacheManager::addRequestQueue(app.CacheRequestParam)",
+          "installed": true,
+          "hookId": 16
+        },
+        {
+          "method": "app.OnlinePawnCacheManager::execQueue(app.CacheRequestParam)",
+          "installed": true,
+          "hookId": 18
+        },
+        {
+          "method": "app.PossessionManager::addPossessionPointLevelCheck(System.Int32)",
+          "installed": true,
+          "hookId": 20
+        }
+      ],
+      "updateTicks": 5622,
+      "state": "Solo",
+      "epoch": 0,
+      "sessionId": 0,
+      "localPlayerId": 0,
+      "isHost": false,
+      "activeHumanCount": 0,
+      "slotRoles": [
+        "Empty",
+        "Empty",
+        "Empty",
+        "Empty"
+      ],
+      "localMainPawnMode": "LiveAI",
+      "usesExtraPuppetX": false,
+      "saveSanitizerPhase": "Idle",
+      "saveMode": "VanillaSinglePlayer",
+      "riftUploadsBlocked": false,
+      "saveWriteInProgress": false,
+      "saveManagerBusy": false,
+      "saveObserveCount": 0,
+      "blockedRiftUploads": 0,
+      "blockedOnlinePlay": 0,
+      "blockedPawnCache": 0,
+      "blockedDragonsplague": 0,
+      "connectedPeers": 0,
+      "spawnedPuppets": 0,
+      "packetsSent": 0,
+      "packetsReceived": 0,
+      "packetsRetransmitted": 0,
+      "snapshotsSent": 0,
+      "snapshotsReceived": 0,
+      "voiceGrantsApplied": 0,
+      "profilesApplied": 0,
+      "enemySnapshotsSent": 0,
+      "enemySnapshotsReceived": 0,
+      "hitsApplied": 0,
+      "climbStatesApplied": 0,
+      "lootDropsApplied": 0,
+      "questsSynced": 0,
+      "rewardsApplied": 0,
+      "rejectedSpoofs": 0,
+      "retiredLatePackets": 0,
+      "testHarnessMode": true,
+      "errors": []
+    },
+    "actual_post_coop_ids": [
+      2283028347,
+      3184685702
+    ],
+    "reload_close": {
+      "closed": true,
+      "was_running": true,
+      "game": "dd2",
+      "pids": [
+        21880
+      ],
+      "method": "in_process_harness_quit",
+      "remaining_pids": []
+    }
+  },
+  "save_restore": {
+    "game": "dd2",
+    "ok": true,
+    "output": "Restore complete: 7 file(s) verified and atomically restored to C:\\Program Files (x86)\\Steam\\userdata\\<STEAM_ID>\\2054970"
+  },
+  "post_saves": {
+    "game": "dd2",
+    "ok": true,
+    "output": "Verified 7 file(s): 0 mismatches, ALL VERIFIED"
+  }
+}

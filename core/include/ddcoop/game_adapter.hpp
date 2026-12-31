@@ -46,6 +46,7 @@ public:
     virtual bool parkMainPawn(bool parkedAsGhostSpeaker) = 0;
     virtual bool playVoice(ActorHandle speakerHandle, const VoiceGrantMsg& grant) = 0;
 
+    virtual bool nativeKillCredited(NetId /*enemyId*/) const { return false; }
     virtual bool applyLocalRewards(const LocalRewardGrant& reward) = 0;
     virtual bool spawnInstancedLoot(const InstancedLootRoll& loot) = 0;
     virtual bool applyQuestAdvance(const QuestSyncEventMsg& event) = 0;

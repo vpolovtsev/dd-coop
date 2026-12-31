@@ -31,6 +31,10 @@ bool hashExecutable(const std::filesystem::path& path, Sha256Digest& result) {
     return true;
 }
 
+std::string diagnostic(const auto& value) {
+    return value ? std::format("{}", *value) : std::string("unknown");
+}
+
 bool validEnemy(NetId id) {
     return id.kind == ActorKind::Enemy && id.valid();
 }
@@ -144,38 +148,66 @@ bool Dd2CoopAdapter::applyRemoteProfile(ActorHandle handle, const CharacterProfi
     return true;
 }
 
-void Dd2CoopAdapter::retryRestoration() {
+void Dd2CoopAdapter::retryRestoration(bool stopping) {
     if (pendingRestore_.empty()) return;
     if (!sdk::isGamePlaying()) {
-        pendingRestore_.clear();
+        if (sdk::isTitleMenuPhase()) pendingRestore_.clear();
         return;
     }
-    const auto ids = sdk::readCanonicalPartyIds();
-    for (auto& pawn : pendingRestore_) {
-        if (restore(pawn)) continue;
-        // A dismissed pawn can still be loaded and need its switches restored.
-        if (ids && pawn.id && std::ranges::find(*ids, *pawn.id) == ids->end() &&
-            !sdk::findPawns(pawn.character).previous) {
-            pawn = {};
-        }
-    }
+    for (auto& pawn : pendingRestore_) restore(pawn, stopping);
     std::erase_if(pendingRestore_, [](const auto& pawn) { return !pawn.character; });
 }
 
-bool Dd2CoopAdapter::restore(Suppression& pawn) {
+void Dd2CoopAdapter::restoreOrDefer(Suppression& pawn) {
+    if (restore(pawn)) return;
+    // Move ownership of the disabled switches out of a vacated seat.
+    pendingRestore_.push_back(pawn);
+    pawn = {};
+}
+
+bool Dd2CoopAdapter::restore(Suppression& pawn, bool report) {
     if (!pawn.character) return true;
-    const auto character = sdk::findPawns(pawn.character).previous;
-    if (!character) return false; // Retry when the list becomes available again.
+    // A switch already off before suppression belongs to the game.
+    if (!pawn.hasDisabledSwitches() && !pawn.wasParked) {
+        pawn = {};
+        return true;
+    }
+    const auto pawns = sdk::findPawns(pawn.character);
+    auto character = pawns.previous;
+    if (!character && pawn.id) {
+        // A party member can leave PawnCharacterList without being dismissed.
+        const auto current = sdk::partyPawnCharacter(*pawn.id);
+        if (reinterpret_cast<uintptr_t>(current) == pawn.character) {
+            character = current;
+        } else if (pawns.listComplete) {
+            const auto ids = sdk::readCanonicalPartyIds();
+            if (current || (ids && std::ranges::find(*ids, *pawn.id) == ids->end())) {
+                logLine(std::format("event=dd2_pawn_restore_retired charId={} reason={}", *pawn.id,
+                                    current ? "replaced" : "dismissed"));
+                pawn = {};
+                return true;
+            }
+        }
+    }
+    if (!character) {
+        if (report) logLine(std::format("event=dd2_pawn_restore_deferred charId={} reason={}",
+            pawn.id.value_or(0), pawns.listComplete ? "unloaded" : "list_unavailable"));
+        return false;
+    }
     const auto id = sdk::characterId(character);
-    if (pawn.id && !id) return false;
+    if (pawn.id && !id) {
+        if (report) logLine(std::format("error=dd2_pawn_restore_id_unavailable charId={}", *pawn.id));
+        return false;
+    }
     if (pawn.id == id) {
         if (pawn.requestSet) enabledSwitch(character, "get_RequestSet()", "via.physics.RequestSetCollider")
             .toggle(false, pawn.requestSet);
         if (pawn.hit) enabledSwitch(character, "get_Hit()", "app.HitController")
             .toggle(false, pawn.hit);
         const auto collision = enabledSwitch(character, "get_CharaController()", "via.physics.CharacterController");
+        const bool ownedCollision = pawn.collision && pawn.collision == reinterpret_cast<uintptr_t>(collision.component);
         if (pawn.collision) collision.toggle(false, pawn.collision);
-        if (pawn.collision == 0 && collision.component) {
+        if (ownedCollision && !pawn.collision) {
             // A parked safeWarp can move the Transform while the capsule is disabled.
             const auto warp = sdk::findMethod("via.physics.CharacterController", "warp()", "System.Void");
             reframework::InvokeRet ignored{};
@@ -186,20 +218,35 @@ bool Dd2CoopAdapter::restore(Suppression& pawn) {
             .toggle(false, pawn.navigation);
         const auto ai = enabledSwitch(character, "get_AIDecisionMaker()", "app.AIDecisionMaker");
         if (pawn.ai) ai.toggle(false, pawn.ai);
-        if (pawn.ai || pawn.navigation || pawn.render || pawn.collision || pawn.hit || pawn.requestSet) return false;
-        if (&pawn == &main_ && pawn.wasParked && sdk::isGamePlaying()) {
+        if (pawn.hasDisabledSwitches()) {
+            if (report) logLine(std::format("error=dd2_pawn_restore_switches_pending charId={} ai={} navigation={} "
+                "visibility={} collision={} hit={} requestSet={}", id.value_or(0), pawn.ai != 0, pawn.navigation != 0,
+                pawn.render != 0, pawn.collision != 0, pawn.hit != 0, pawn.requestSet != 0));
+            return false;
+        }
+        // A parked Main Pawn can also be returning from the deferred queue.
+        if (pawn.wasParked && sdk::isGamePlaying() &&
+            (&pawn == &main_ || (!parkedMainPawn_ && pawns.main == character))) {
             const auto think = sdk::findMethod("app.Character", "thinkTableInterrupted()", "System.Void");
             reframework::InvokeRet ignored{};
             const bool thinkWake = sdk::invokeMethod(think, character, ignored);
             const bool comebackWake = sdk::comebackMainPawn();
-            logLine(std::format("event=dd2_main_pawn parked=false visibility={} ai={} navigation={} collision={} hit={} requestSet={} thinkWake={} comebackWake={}",
+            const auto wake = sdk::wakeMainPawnFollow(character);
+            if (!parkedMainPawn_) postWakeDiagDueMs_ = GetTickCount64() + 4000;
+            logLine(std::format("event=dd2_main_pawn parked=false visibility={} ai={} navigation={} collision={} hit={} requestSet={} "
+                "thinkWake={} comebackWake={} resetOk={} followOk={} navStartOk={} pawnWarpOk={} moveTargetOk={} "
+                "orderComeOk={} naviConnect={} playerNaviDist={} "
+                "failedToWp={} activeOrder={} distToPlayer={}",
                 visibleSwitch(character).liveState(),
                 ai.liveState(),
                 enabledSwitch(character, "get_NavigationAI()", "app.NavigationAI").liveState(),
                 collision.liveState(),
                 enabledSwitch(character, "get_Hit()", "app.HitController").liveState(),
                 enabledSwitch(character, "get_RequestSet()", "via.physics.RequestSetCollider").liveState(),
-                thinkWake, comebackWake));
+                thinkWake, comebackWake, wake.resetOk, wake.followOk, wake.navStartOk,
+                wake.pawnWarpOk, wake.moveTargetOk, wake.orderComeOk, diagnostic(wake.naviConnect),
+                diagnostic(wake.playerNaviDist), diagnostic(wake.failedToWp), diagnostic(wake.activeOrder),
+                diagnostic(wake.distToPlayer)));
         }
     }
     pawn = {};
@@ -208,14 +255,12 @@ bool Dd2CoopAdapter::restore(Suppression& pawn) {
 
 bool Dd2CoopAdapter::suppress(Suppression& pawn, sdk::Object character, bool mainPawn) {
     const auto identity = reinterpret_cast<uintptr_t>(character);
-    if (pawn.character && pawn.character != identity && !restore(pawn)) {
-        // An unloaded pawn must not prevent its replacement from being controlled.
-        pendingRestore_.push_back(pawn);
-        pawn = {};
-    }
+    if (pawn.character && pawn.character != identity) restoreOrDefer(pawn);
     if (!character) return false;
-    for (auto& old : pendingRestore_) {
-        if (old.character == identity && !restore(old)) return false;
+    const auto old = std::ranges::find(pendingRestore_, identity, &Suppression::character);
+    if (old != pendingRestore_.end()) {
+        if (!restore(*old)) return false;
+        pendingRestore_.erase(old);
     }
     const auto id = sdk::characterId(character);
     if (!id) return false;
@@ -258,7 +303,7 @@ void Dd2CoopAdapter::despawnPuppet(ActorHandle handle) {
     for (size_t i = 0; i < puppets_.size(); ++i) {
         if (puppets_[i].handle != handle) continue;
         puppets_[i] = {};
-        if (i < support_.size()) restore(support_[i]);
+        if (i < support_.size()) restoreOrDefer(support_[i]);
     }
 }
 
@@ -314,6 +359,8 @@ void Dd2CoopAdapter::resetCombat() {
     liveEnemies_.clear();
     mirroredEnemies_.clear();
     lastHostSyncedEnemyHp_.clear();
+    syncedLethal_.clear();
+    nativeKillObserved_.clear();
     pendingDeaths_.clear();
     questStages_.clear();
     sdk::clearMotionHistory();
@@ -334,12 +381,26 @@ std::optional<float> Dd2CoopAdapter::guestHitBaseline(uint16_t index, sdk::Objec
     return std::min(prevHp, syncedHpOrPrev);
 }
 
+void Dd2CoopAdapter::clearEnemyCredit(uint16_t index) {
+    syncedLethal_.erase(index);
+    nativeKillObserved_.erase(index);
+}
+
+void Dd2CoopAdapter::observeEnemyKill(uint16_t index) {
+    if (!syncedLethal_.contains(index)) nativeKillObserved_.insert(index);
+}
+
+bool Dd2CoopAdapter::nativeKillCredited(NetId id) const {
+    return id.ownerPlayerId == 0 && id.index != 0 && nativeKillObserved_.contains(id.index);
+}
+
 void Dd2CoopAdapter::applyHostHp(NetId id, sdk::Object enemy, float hp) {
     if (hp < 0.0f) return;
     const auto current = sdk::enemyHp(enemy);
     if (current && *current == hp) {
         lastHostSyncedEnemyHp_[id.index] = hp;
     } else if (sdk::setEnemyHp(enemy, hp)) {
+        if (hp <= 0.0f) syncedLethal_.insert(id.index);
         // A native clamp or rounding down must not become a guest attack either.
         lastHostSyncedEnemyHp_[id.index] = std::min(hp, sdk::enemyHp(enemy).value_or(hp));
     }
@@ -352,6 +413,7 @@ void Dd2CoopAdapter::cacheEnemy(const EnemySnapshotMsg& snap) {
             return entry.second.tick;
         });
         liveEnemies_.erase(oldest->first);
+        clearEnemyCredit(oldest->first.index);
         lastHostSyncedEnemyHp_.erase(oldest->first.index);
         mirroredEnemies_.erase(oldest);
     }
@@ -364,20 +426,31 @@ sdk::Object Dd2CoopAdapter::resolveEnemy(NetId id, std::optional<uint32_t> bindA
     if (id.ownerPlayerId != 0 || !id.index) return nullptr;
     const auto slots = sdk::enemies();
     const auto enemy = id.index <= slots.size() ? slots[id.index - 1] : nullptr;
+    // A dead local actor can still be awaiting its reliable EnemyKilled event.
+    // Keep its attribution across the damage echo, but never write to a corpse.
+    if (!enemy) {
+        const auto all = sdk::enemies(true);
+        const auto binding = liveEnemies_.find(id);
+        if (binding != liveEnemies_.end() && id.index <= all.size() &&
+            binding->second.identity == reinterpret_cast<uintptr_t>(all[id.index - 1])) return nullptr;
+    }
     const auto charaId = sdk::characterId(enemy);
     const auto identity = reinterpret_cast<uintptr_t>(enemy);
     if (!charaId || (bindArchetype && *charaId != *bindArchetype)) {
         liveEnemies_.erase(id);
+        clearEnemyCredit(id.index);
         return nullptr;
     }
     const auto it = liveEnemies_.find(id);
     if (it != liveEnemies_.end()) {
         if (it->second.identity == identity && it->second.characterId == *charaId) return enemy;
         liveEnemies_.erase(it);
+        clearEnemyCredit(id.index);
         return nullptr;
     }
     if (!bindArchetype || !*bindArchetype || liveEnemies_.size() >= 64) return nullptr;
     lastHostSyncedEnemyHp_.erase(id.index);
+    clearEnemyCredit(id.index);
     liveEnemies_.emplace(id, EnemyBinding{identity, *charaId});
     return enemy;
 }
@@ -507,6 +580,7 @@ bool Dd2CoopAdapter::containsTransientActor(std::span<const uint32_t> ids,
 bool Dd2CoopAdapter::parkMainPawn(bool parked) {
     if (!saveGate_.hooksArmed()) return false;
     parkedMainPawn_ = parked;
+    if (parked) postWakeDiagDueMs_ = 0;
     parkingLogged_ = false;
     updateParking();
     return true;
@@ -514,8 +588,22 @@ bool Dd2CoopAdapter::parkMainPawn(bool parked) {
 
 void Dd2CoopAdapter::updateParking() {
     if (!atSafePoint()) return;
+    flushPendingRewards();
     const bool playing = sdk::isGamePlaying();
-    if (!playing) resetCombat();
+    if (!playing) {
+        resetCombat();
+        if (sdk::isTitleMenuPhase()) postWakeDiagDueMs_ = 0;
+    } else {
+        sdk::refreshCommonItems();
+        if (postWakeDiagDueMs_ && GetTickCount64() >= postWakeDiagDueMs_) {
+            postWakeDiagDueMs_ = 0;
+            const auto state = sdk::sampleMainPawnFollow(sdk::findPawns().main);
+            logLine(std::format("event=dd2_main_pawn_post_wake naviConnect={} playerNaviDist={} failedToWp={} "
+                                "activeOrder={} distToPlayer={}", diagnostic(state.naviConnect),
+                                diagnostic(state.playerNaviDist), diagnostic(state.failedToWp),
+                                diagnostic(state.activeOrder), diagnostic(state.distToPlayer)));
+        }
+    }
     retryRestoration();
     for (size_t i = 0; i < support_.size(); ++i) {
         if (!puppets_[i].handle) restore(support_[i]);
@@ -530,6 +618,7 @@ void Dd2CoopAdapter::updateParking() {
 }
 
 void Dd2CoopAdapter::restorePawns() {
+    flushPendingRewards();
     subtitleFeed_.clear();
     setAudioVoiceEnabled(false);
     parkedMainPawn_ = false;
@@ -538,13 +627,11 @@ void Dd2CoopAdapter::restorePawns() {
     enemyTick_ = 0;
     appliedRewards_ = {};
     appliedLoot_.clear();
-    retryRestoration();
-    if (!pendingRestore_.empty()) logLine("error=dd2_unloaded_pawn_restore_pending");
     mainPawnParkedLive_ = false;
-    if (!restore(main_)) logLine("error=dd2_main_restore_pending");
-    for (auto& pawn : support_) {
-        if (!restore(pawn)) logLine("error=dd2_support_restore_pending");
-    }
+    restoreOrDefer(main_);
+    for (auto& pawn : support_) restoreOrDefer(pawn);
+    retryRestoration(true);
+    postWakeDiagDueMs_ = 0;
 }
 
 void Dd2CoopAdapter::shutdownAudio() noexcept {
@@ -592,28 +679,81 @@ bool Dd2CoopAdapter::playVoice(ActorHandle handle, const VoiceGrantMsg& grant) {
     return true;
 }
 
+void Dd2CoopAdapter::flushPendingRewards() {
+    while (!pendingNativeRewards_.empty() && atSafePoint()) {
+        if (!sdk::isGamePlaying()) {
+            if (sdk::isTitleMenuPhase()) pendingNativeRewards_.clear();
+            return;
+        }
+        if (sdk::isSaveDataManagerBusy()) return;
+        const auto credit = pendingNativeRewards_.front();
+        const auto result = sdk::addExpAndJobPoint(credit.charaId, credit.xp, credit.dcp);
+        if (result == sdk::NativeRewardResult::Busy) return;
+        pendingNativeRewards_.pop_front();
+        const bool paid = result == sdk::NativeRewardResult::Applied;
+        if (paid) {
+            (credit.isMainPawn ? appliedRewards_.mainPawnXp : appliedRewards_.arisenXp) += credit.xp;
+            (credit.isMainPawn ? appliedRewards_.mainPawnDcp : appliedRewards_.arisenDcp) += credit.dcp;
+        }
+        logLine(std::format("event=dd2_reward_flush eventId={} charaId={} mainPawn={} xp={} dcp={} nativeOk={}",
+                            credit.eventId, credit.charaId, credit.isMainPawn, credit.xp, credit.dcp, paid));
+    }
+}
+
 bool Dd2CoopAdapter::applyLocalRewards(const LocalRewardGrant& reward) {
     if (!atSafePoint() || !sdk::isGamePlaying()) return false;
-    // The runner reserves and deduplicates grants before dispatch. Parked totals
-    // are a subset of the personal Main Pawn totals, never a second grant.
-    const auto& r = reward;
-    appliedRewards_.arisenXp += r.arisenXp;
-    appliedRewards_.arisenDcp += r.arisenDcp;
-    appliedRewards_.mainPawnXp += r.mainPawnXp;
-    appliedRewards_.mainPawnDcp += r.mainPawnDcp;
-    appliedRewards_.gold += r.gold;
-    if (r.mainPawnWasParked) {
-        appliedRewards_.parkedPawnXp += r.mainPawnXp;
-        appliedRewards_.parkedPawnDcp += r.mainPawnDcp;
+    const bool payPawn = !reward.localEngineCredited || reward.mainPawnWasParked;
+    constexpr RewardCaps caps{};
+    const auto arisenXp = reward.localEngineCredited ? 0u : std::min(reward.arisenXp, caps.maxXpPerKill);
+    const auto arisenDcp = reward.localEngineCredited ? 0u : std::min(reward.arisenDcp, caps.maxDcpPerKill);
+    const auto pawnXp = payPawn ? std::min(reward.mainPawnXp, caps.maxXpPerKill) : 0u;
+    const auto pawnDcp = payPawn ? std::min(reward.mainPawnDcp, caps.maxDcpPerKill) : 0u;
+    const auto gold = reward.localEngineCredited ? 0u : std::min(reward.gold, caps.maxGoldPerKill);
+    using Result = sdk::NativeRewardResult;
+    const auto credit = [&](bool pawn, uint32_t xp, uint32_t dcp) {
+        if (!xp && !dcp) return Result::Failed;
+        const auto id = sdk::characterId(pawn ? sdk::findPawns().main : sdk::manualPlayer());
+        if (!id || !*id) return Result::Failed;
+        const PendingNativeReward entry{*id, static_cast<int32_t>(xp), static_cast<int32_t>(dcp), reward.eventId, pawn};
+        const auto result = sdk::isSaveDataManagerBusy() ? Result::Busy :
+            sdk::addExpAndJobPoint(*id, entry.xp, entry.dcp);
+        if (result != Result::Busy) return result;
+        if (pendingNativeRewards_.size() >= 64) {
+            logLine(std::format("WARN dd2_reward_queue_full eventId={} charaId={} mainPawn={}", reward.eventId, *id, pawn));
+            return Result::Failed;
+        }
+        pendingNativeRewards_.push_back(entry);
+        return Result::Busy;
+    };
+    const auto arisen = credit(false, arisenXp, arisenDcp);
+    const auto pawn = credit(true, pawnXp, pawnDcp);
+    const bool arisenNativeOk = arisen == Result::Applied;
+    const bool pawnNativeOk = pawn == Result::Applied;
+    if (arisenNativeOk) {
+        appliedRewards_.arisenXp += arisenXp;
+        appliedRewards_.arisenDcp += arisenDcp;
     }
-    if (r.arisenXp || r.mainPawnXp) {
-        constexpr auto cap = std::min<uint32_t>(RewardCaps{}.maxXpPerKill, INT32_MAX);
-        sdk::addExpNotice(static_cast<int32_t>(std::min(r.arisenXp, cap)),
-                          static_cast<int32_t>(std::min(r.mainPawnXp, cap)));
+    if (pawnNativeOk) {
+        appliedRewards_.mainPawnXp += pawnXp;
+        appliedRewards_.mainPawnDcp += pawnDcp;
+        if (reward.mainPawnWasParked) {
+            appliedRewards_.parkedPawnXp += pawnXp;
+            appliedRewards_.parkedPawnDcp += pawnDcp;
+        }
     }
-    if (r.gold > 0) sdk::addGetGoldNotice(static_cast<int32_t>(std::min<uint32_t>(r.gold, 1000000u)));
-    logLine(std::format("event=dd2_reward_applied eventId={} arisenXp={} arisenDcp={} pawnXp={} pawnDcp={} gold={} parked={}",
-                        r.eventId, r.arisenXp, r.arisenDcp, r.mainPawnXp, r.mainPawnDcp, r.gold, r.mainPawnWasParked));
+    const auto arisenNotice = arisen == Result::Failed ? 0 : static_cast<int32_t>(arisenXp);
+    const auto pawnNotice = pawn == Result::Failed ? 0 : static_cast<int32_t>(pawnXp);
+    if (arisenNotice || pawnNotice) sdk::addExpNotice(arisenNotice, pawnNotice);
+    const bool goldNoticeOk = gold && sdk::addGetGoldNotice(static_cast<int32_t>(gold));
+    if (goldNoticeOk) appliedRewards_.goldNotified += gold;
+    logLine(std::format("event=dd2_reward_applied eventId={} arisenXp={} arisenDcp={} pawnXp={} pawnDcp={} gold={} parked={} "
+                        "arisenNativeOk={} pawnNativeOk={} localEngineCredited={} goldNoticeOk={} arisenQueued={} pawnQueued={}",
+                        reward.eventId, arisenNativeOk ? arisenXp : 0, arisenNativeOk ? arisenDcp : 0,
+                        pawnNativeOk ? pawnXp : 0, pawnNativeOk ? pawnDcp : 0, goldNoticeOk ? gold : 0,
+                        reward.mainPawnWasParked, arisenNativeOk, pawnNativeOk, reward.localEngineCredited, goldNoticeOk,
+                        arisen == Result::Busy, pawn == Result::Busy));
+    // Consume once: retrying a partial native grant can double-pay, and the host
+    // must still broadcast the kill when its parked pawn is unavailable.
     return true;
 }
 

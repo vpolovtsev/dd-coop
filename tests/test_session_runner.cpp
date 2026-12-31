@@ -137,7 +137,14 @@ public:
         return true;
     }
 
+    bool nativeKillCredited(NetId id) const override { return nativeKill_ == id; }
+    std::optional<NetId> nativeKill_;
+    bool refuseRewards_{};
+    unsigned rewardAttempts_{};
+
     bool applyLocalRewards(const LocalRewardGrant& reward) override {
+        ++rewardAttempts_;
+        if (refuseRewards_) return false;
         appliedRewards_.push_back(reward);
         return true;
     }
@@ -465,6 +472,105 @@ TEST_CASE("Suite 27 - Opus Condition 2: Idle-Timeout Disconnect Link Teardown") 
     CHECK(sm.findMember(3u) == nullptr);
 }
 
+TEST_CASE("Kill broadcast survives a local failure and retries preserve the original credit") {
+    LoopbackPipeNetwork net;
+    LoopbackPipeNetwork::Endpoint hostEp(net, 101), guestEp(net, 102);
+    MockGameAdapter hostAdapter, guestAdapter(2);
+    SessionRunnerConfig cfg{};
+    cfg.playerName = "Host";
+    cfg.pawnName = "Pawn";
+    CoopSessionRunner host(hostEp, hostAdapter, cfg);
+    cfg.isHost = false;
+    cfg.requestedPlayerId = 2;
+    cfg.hostPeerId = hostEp.localPeerId();
+    cfg.playerName = "Guest";
+    CoopSessionRunner guest(guestEp, guestAdapter, cfg);
+    CanonicalPartySnapshot baseline{};
+    baseline.snapshotId = 1;
+    REQUIRE(host.start(net.nowMs, true, baseline));
+    REQUIRE(guest.start(net.nowMs, true, baseline));
+    REQUIRE(pumpUntil(net, 20, 5000, {&host, &guest}, [&] {
+        return host.status().activeHumanCount == 2 && guest.status().activeHumanCount == 2 &&
+               host.status().state == SessionState::Active && guest.status().state == SessionState::Active;
+    }));
+
+    const EnemyKilledMsg kill{1, {0, ActorKind::Enemy, 7}, 50, 500, 120, 250, {}};
+    hostAdapter.nativeKill_ = kill.enemyNetId;
+    hostAdapter.refuseRewards_ = true;
+    CHECK(!guest.emitEnemyKilled(kill));
+    CHECK(!host.emitEnemyKilled({}));
+    REQUIRE(host.emitEnemyKilled(kill));
+    const auto sent = host.status().packetsSent;
+    CHECK(!host.emitEnemyKilled(kill));
+    CHECK_EQ(host.status().packetsSent, sent);
+    REQUIRE(pumpUntil(net, 20, 2000, {&host, &guest}, [&] { return guest.status().rewardsApplied == 1; }));
+    CHECK(hostAdapter.appliedRewards_.empty());
+    CHECK(!guestAdapter.appliedRewards_.front().localEngineCredited);
+    hostAdapter.nativeKill_.reset();
+    hostAdapter.refuseRewards_ = false;
+    hostAdapter.safePoint_ = false;
+    const auto attempts = hostAdapter.rewardAttempts_;
+    host.tick(++net.nowMs);
+    CHECK_EQ(hostAdapter.rewardAttempts_, attempts);
+    hostAdapter.safePoint_ = true;
+    host.tick(++net.nowMs);
+    host.tick(++net.nowMs);
+    REQUIRE(hostAdapter.appliedRewards_.size() == 1);
+    CHECK(hostAdapter.appliedRewards_.front().localEngineCredited);
+    CHECK_EQ(host.status().rewardsApplied, 1u);
+    CHECK(!host.emitEnemyKilled(kill));
+
+    // A guest can independently defer a reward and later consume it exactly once.
+    guestAdapter.refuseRewards_ = true;
+    auto second = kill;
+    second.eventId = 2;
+    second.enemyNetId.index = 8;
+    REQUIRE(host.emitEnemyKilled(second));
+    REQUIRE(pumpUntil(net, 20, 2000, {&host, &guest}, [&] { return guestAdapter.rewardAttempts_ > 1; }));
+    CHECK_EQ(guest.status().rewardsApplied, 1u);
+    guestAdapter.refuseRewards_ = false;
+    guest.tick(++net.nowMs);
+    guest.tick(++net.nowMs);
+    REQUIRE(guestAdapter.appliedRewards_.size() == 2);
+    CHECK_EQ(guestAdapter.appliedRewards_.back().eventId, second.eventId);
+    CHECK_EQ(guest.status().rewardsApplied, 2u);
+    guest.stop(net.nowMs);
+    host.stop(net.nowMs);
+}
+
+TEST_CASE("Kill retries cap at 64 entries and reset on stop") {
+    LoopbackPipeNetwork net;
+    LoopbackPipeNetwork::Endpoint ep(net, 101);
+    MockGameAdapter adapter;
+    CoopSessionRunner host(ep, adapter);
+    CanonicalPartySnapshot baseline{};
+    baseline.snapshotId = 1;
+    REQUIRE(host.start(net.nowMs, true, baseline));
+    adapter.refuseRewards_ = true;
+    EnemyKilledMsg kill{1, {0, ActorKind::Enemy, 7}, 50, 500, 120, 250, {}};
+    for (EventId i = 1; i <= 65; ++i) {
+        kill.eventId = i;
+        REQUIRE(host.emitEnemyKilled(kill));
+    }
+    CHECK(!host.status().errors.empty());
+    adapter.refuseRewards_ = false;
+    host.tick(++net.nowMs);
+    REQUIRE(adapter.appliedRewards_.size() == 64);
+    CHECK_EQ(adapter.appliedRewards_.front().eventId, 1u);
+    CHECK_EQ(adapter.appliedRewards_.back().eventId, 64u);
+    adapter.refuseRewards_ = true;
+    kill.eventId = 66;
+    REQUIRE(host.emitEnemyKilled(kill));
+    host.stop(net.nowMs);
+    adapter.refuseRewards_ = false;
+    REQUIRE(host.start(++net.nowMs, true, baseline));
+    host.tick(++net.nowMs);
+    CHECK_EQ(host.status().rewardsApplied, 0u);
+    CHECK(host.emitEnemyKilled(kill));
+    CHECK_EQ(host.status().rewardsApplied, 1u);
+    host.stop(net.nowMs);
+}
+
 TEST_CASE("Suite 28 - CoopSessionRunner End-to-End 2P/3P/4P with MockGameAdapter") {
     LoopbackPipeNetwork net;
     constexpr PeerId kHostPeer = 1001;
@@ -654,6 +760,7 @@ TEST_CASE("Suite 28 - CoopSessionRunner End-to-End 2P/3P/4P with MockGameAdapter
     CHECK_EQ(host.status().rejectedSpoofs, uint64_t{0});
 
     const EnemyKilledMsg killMsg{9001ULL, killEnemyId, 50u, 500u, 120u, 250u, Vec3{50.0f, 0.0f, 50.0f}};
+    hostAdapter.nativeKill_ = killEnemyId;
     CHECK(host.emitEnemyKilled(killMsg));
     REQUIRE(pumpUntil(net, 20, 2000, {&host, p2.get(), &p3, &p4}, [&]() {
         return !hostAdapter.appliedRewards_.empty() &&
@@ -665,6 +772,7 @@ TEST_CASE("Suite 28 - CoopSessionRunner End-to-End 2P/3P/4P with MockGameAdapter
         REQUIRE(ad->appliedRewards_.size() == 1);
         const auto& rw = ad->appliedRewards_[0];
         CHECK(rw.mainPawnWasParked);
+        CHECK_EQ(rw.localEngineCredited, ad == &hostAdapter);
         CHECK_EQ(rw.arisenXp, 500u);
         CHECK_EQ(rw.mainPawnXp, 500u);
         CHECK_EQ(rw.arisenDcp, 120u);
@@ -1711,6 +1819,9 @@ TEST_CASE("Suite 32 - Milestone A Profiles, Host Enemies, Hits, Climbing, Loot &
             return true;
         }
 
+        std::optional<NetId> nativeKill_;
+        bool nativeKillCredited(NetId id) const override { return nativeKill_ == id; }
+
         bool applyLocalRewards(const LocalRewardGrant& reward) override {
             appliedRewards_.push_back(reward);
             return true;
@@ -2048,10 +2159,17 @@ TEST_CASE("Suite 32 - Milestone A Profiles, Host Enemies, Hits, Climbing, Loot &
         CHECK(!ad->appliedClimbs_[1].msg.attached);
     }
 
-    // 5. Individual Progression in 4P (Parked Main Pawn) + Idempotency
+    // P2 observed a native kill. Host and bystanders only received synchronized zero HP.
+    adapter2.nativeKill_ = enemyId;
+    REQUIRE(p2.submitLocalHitIntent(enemyId, 10u, 1u, 850.0f, Vec3{50.0f, 1.0f, 50.0f}));
+    REQUIRE(pumpUntil(net, 20, 2000, {&host, &p2, &p3, &p4}, [&] {
+        return host.status().hitsApplied == 2 && p2.status().hitsApplied == 2 &&
+               p3.status().hitsApplied == 2 && p4.status().hitsApplied == 2;
+    }));
+    REQUIRE(hostAdapter.enemies_.at(enemyId).hp == 0.0f);
+    CHECK(!hostAdapter.nativeKillCredited(enemyId));
     const EnemyKilledMsg killMsg{9101ULL, enemyId, 500u, 500u, 120u, 250u, Vec3{50.0f, 0.0f, 50.0f}};
     REQUIRE(host.emitEnemyKilled(killMsg));
-    hostAdapter.enemies_[enemyId].flags = static_cast<uint8_t>(hostAdapter.enemies_[enemyId].flags & ~1u);
     REQUIRE(pumpUntil(net, 20, 2000, {&host, &p2, &p3, &p4}, [&]() {
         return host.status().rewardsApplied == 1 &&
                p2.status().rewardsApplied == 1 &&
@@ -2062,6 +2180,7 @@ TEST_CASE("Suite 32 - Milestone A Profiles, Host Enemies, Hits, Climbing, Loot &
         REQUIRE(ad->appliedRewards_.size() == 1);
         const auto& rw = ad->appliedRewards_[0];
         CHECK(rw.mainPawnWasParked);
+        CHECK_EQ(rw.localEngineCredited, ad == &adapter2);
         CHECK_EQ(rw.arisenXp, 500u);
         CHECK_EQ(rw.mainPawnXp, 500u);
         CHECK_EQ(rw.arisenDcp, 120u);

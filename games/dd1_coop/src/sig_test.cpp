@@ -613,7 +613,27 @@ bool enemyTest(dd1::Dd1CoopAdapter& adapter) {
     if (observed.hits.size() != 1 || observed.hits[0].id != id || observed.hits[0].damage != 11.f ||
         observed.hits[0].position.x != 10.f || !guest().hits.empty()) return false;
     dmg.newHp = -5.f;
-    if (!adapter.applyDamageApplied(dmg) || hp || !guest().hits.empty()) return false;
+    if (!adapter.applyDamageApplied(dmg) || hp || !guest().hits.empty() || adapter.nativeKillCredited(id)) return false;
+    // Rebind the slot, then observe a native guest kill before the host echoes zero HP.
+    word(entries + 4) = 0;
+    guest();
+    word(entries + 4) = dd1::imageBase + enemy;
+    setEnemyHp(enemy, 30.f, 100.f);
+    if (!adapter.applyEnemySnapshot(snap) || !guest().hits.empty()) return false;
+    hp = 0;
+    if (guest().hits.size() != 1 || !adapter.nativeKillCredited(id) ||
+        !adapter.applyDamageApplied(dmg) || !adapter.nativeKillCredited(id)) return false;
+    word(entries + 4) = 0;
+    guest();
+    if (adapter.nativeKillCredited(id)) return false;
+    word(entries + 4) = dd1::imageBase + enemy;
+    setEnemyHp(enemy, 30.f, 100.f);
+    const auto host = [&] { return adapter.sampleCombat(true, adapter.worldStatus().local); };
+    if (!host().kills.empty()) return false;
+    hp = 0;
+    if (host().kills.size() != 1 || !adapter.nativeKillCredited(id) ||
+        !adapter.sampleHostEnemies(out) || !adapter.nativeKillCredited(id)) return false;
+    std::puts("PASS native host and guest kill attribution, synchronized lethal HP and slot rebind");
     dmg.newHp = 20.f;
     const auto ignored = [&] {
         const auto before = hp;
@@ -707,7 +727,7 @@ bool progressionTest(dd1::Dd1CoopAdapter& adapter) {
     gold = UINT32_MAX - 1;
     pawnXp = UINT32_MAX - 4;
     pawnDcp = 27;
-    const ddcoop::LocalRewardGrant reward{71, 120, 4, 90, 8, 500, true};
+    const ddcoop::LocalRewardGrant reward{71, 120, 4, 90, 8, 500, true, false};
     DWORD protection{}, ignored{};
     if (!adapter.parkMainPawn(true) || !VirtualProtect(&pawnXp, sizeof(pawnXp), PAGE_READONLY, &protection))
         return false;
@@ -716,6 +736,18 @@ bool progressionTest(dd1::Dd1CoopAdapter& adapter) {
         xp != 12 || dcp != UINT32_MAX - 3 || gold != UINT32_MAX - 1 || pawnXp != UINT32_MAX - 4 ||
         pawnDcp != 27 || !adapter.applyLocalRewards(reward) || xp != 132 || dcp != UINT32_MAX ||
         gold != UINT32_MAX || pawnXp != UINT32_MAX || pawnDcp != 35 || !adapter.parkMainPawn(false)) return false;
+    // A native kill with live Cmc1 skips all five writes.
+    xp = 50; dcp = 60; gold = 70; pawnXp = 80; pawnDcp = 90;
+    const ddcoop::LocalRewardGrant hostLive{76, 100, 10, 100, 10, 200, false, true};
+    if (!adapter.applyLocalRewards(hostLive) ||
+        xp != 50 || dcp != 60 || gold != 70 || pawnXp != 80 || pawnDcp != 90) return false;
+    // Read-only Arisen fields catch even a write of the original values.
+    const ddcoop::LocalRewardGrant hostParked{77, 100, 10, 25, 15, 200, true, true};
+    if (!VirtualProtect(&xp, 0x88, PAGE_READONLY, &protection)) return false;
+    const bool pawnOnly = adapter.applyLocalRewards(hostParked);
+    if (!VirtualProtect(&xp, 0x88, protection, &ignored) || !pawnOnly ||
+        xp != 50 || dcp != 60 || gold != 70 || pawnXp != 105 || pawnDcp != 105) return false;
+    std::puts("PASS parked pawn credits skip read-only Arisen XP, DCP and gold");
     return adapter.spawnInstancedLoot({72, 5, 123, 7}) && dd1::AdapterFixture::hasLoot(adapter, 72) &&
            !adapter.localQuestStage(55) && adapter.applyQuestAdvance({73, 55, 0, 1, 0}) &&
            adapter.applyQuestAdvance({74, 55, 1, 4, 1}) && !adapter.applyQuestAdvance({75, 55, 1, 2, 1}) &&
@@ -917,10 +949,12 @@ bool combatTest(std::array<Guest, 3>& guests, dd1::Dd1CoopAdapter& adapter) {
     word(actorRva(0) + 0x44) = 0;
     if (!until([&] { return !peer.climb.attached; }) || peer.climb.targetEnemyNetId != id) return false;
     std::puts("PASS loopback climb attach, periodic offset and detach");
+    // The guest's lethal hit writes synchronized HP on the host. Both host characters need credit.
     if (!peer.runner->submitLocalHitIntent(id, 42, 0, 80.f, {2.f, 0.f, 0.f}) ||
         !until([&] { return peer.reward.eventId && peer.loot.eventId; }) ||
         word(enemyInfo + 0x29C) || word(actorRva(1) + 4) != 0x4021 ||
-        xp != 220 || pawnDcp != 80 || dcp != UINT32_MAX || pawnXp != UINT32_MAX || gold != UINT32_MAX ||
+        adapter.nativeKillCredited(id) || xp != 220 || pawnDcp != 80 || dcp != UINT32_MAX ||
+        pawnXp != UINT32_MAX || gold != UINT32_MAX ||
         peer.reward.arisenXp != 200 || peer.reward.mainPawnXp != 200 || peer.reward.mainPawnDcp != 50 ||
         peer.reward.gold != 100 || peer.loot.lootTableId != 1 || peer.loot.position.x != 2.f ||
         peer.loot.eventId != peer.reward.eventId + 1 || !dd1::AdapterFixture::hasLoot(adapter, peer.loot.eventId))

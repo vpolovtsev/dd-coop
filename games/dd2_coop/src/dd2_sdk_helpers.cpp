@@ -41,9 +41,9 @@ std::string fullName(Type type) {
     return {name, length};
 }
 
-bool matches(Method method, Type owner, std::string_view signature, std::string_view result) {
+bool matches(Method method, Type owner, std::string_view signature, std::string_view result, bool isStatic) {
     const auto* m = api().method;
-    if (!method || m->is_static(method) || m->get_declaring_type(method) != owner) return false;
+    if (!method || m->is_static(method) != isStatic || m->get_declaring_type(method) != owner) return false;
     const auto* name = m->get_name(method);
     if (!name || signature.substr(0, signature.find('(')) != name ||
         fullName(m->get_return_type(method)) != result) return false;
@@ -69,15 +69,16 @@ bool matches(Method method, Type owner, std::string_view signature, std::string_
     return actual + ')' == signature;
 }
 
-Method resolve(Type owner, const char* signature, const char* result) {
+Method resolve(Type owner, const char* signature, const char* result, bool isStatic = false) {
+    if (!owner) return nullptr;
     const auto* types = api().type_definition;
     const std::string_view spec(signature);
     const std::string name(spec.substr(0, spec.find('(')));
     auto method = types->find_method(owner, name.c_str());
-    if (matches(method, owner, spec, result)) return method;
+    if (matches(method, owner, spec, result, isStatic)) return method;
     // A bare-name lookup may choose another overload.
     const auto exact = types->find_method(owner, signature);
-    if (matches(exact, owner, spec, result)) return exact;
+    if (matches(exact, owner, spec, result, isStatic)) return exact;
     const auto count = types->get_num_methods(owner);
     if (!count || count > 65536) return nullptr;
     std::vector<Method> candidates(count);
@@ -85,7 +86,7 @@ Method resolve(Type owner, const char* signature, const char* result) {
     if (types->get_methods(owner, candidates.data(), static_cast<unsigned>(count * sizeof(Method)), &written) !=
         REFRAMEWORK_ERROR_NONE || written != count) return nullptr;
     for (auto candidate : candidates) {
-        if (matches(candidate, owner, spec, result)) return candidate;
+        if (matches(candidate, owner, spec, result, isStatic)) return candidate;
     }
     return nullptr;
 }
@@ -119,10 +120,15 @@ struct GameMethods {
     Method hp{}, step{}, characterId{}, savedParty{}, count{}, item{};
     Method weaponJob{}, rightWeapon{}, leftWeapon{}, physique{}, rightAppearance{}, leftAppearance{};
     Method allEnemies{}, isDead{}, setHp{};
-    Method characterExp{}, expNotice{}, goldNotice{}, itemNotice{}, getItem{}, itemData{}, getEnable{};
+    Method characterExp{}, addExp{}, expNotice{}, goldNotice{}, itemNotice{};
+    Method getItem{}, itemData{}, getEnable{}, dropWarning{}, editLimited{};
+    Method pawnWarp{}, moveTarget{}, currentTargetMovePos{}, activeOrder{}, setActiveOrder{}, updateActiveOrder{};
+    std::optional<uint32_t> comeOrder;
     Method motion{}, layer{}, motionId{}, bankId{}, setMotion{}, climb{}, climbOrStand{}, comeback{};
     Method activeQuests{}, questResult{}, clearCount{}, questCount{}, questItem{};
     std::vector<int32_t> commonItems;
+    uint64_t nextItemScanMs{};
+    unsigned itemScanAttempts{};
     Method playing{}, inGame{}, title{}, flowPhase{}, titleEnvComplete{};
     Method uiTitleUpdate{}, uiTitleLatest{}, uiTitleSetFlow{};
     Method autosave{}, checkSaveValid{}, isSlotManual{}, online{};
@@ -249,9 +255,11 @@ Object getManagedSingleton(const char* type) {
 }
 
 bool invokeMethod(Method method, Object self, reframework::InvokeRet& result, std::span<void*> args) {
-    if (!onUpdate() || !method || !self) return false;
+    if (!onUpdate() || !method) return false;
     const auto* m = api().method;
-    if (args.size() != m->get_num_params(method) || !instanceOf(self, m->get_declaring_type(method))) return false;
+    // API.h passes thisptr separately from the array of 8-byte argument slots.
+    if (args.size() != m->get_num_params(method) || m->is_static(method) != (self == nullptr) ||
+        (self && !instanceOf(self, m->get_declaring_type(method)))) return false;
     alignas(128) reframework::InvokeRet out{};
     const auto rc = m->invoke(method, self, args.data(), static_cast<unsigned>(args.size_bytes()), &out, sizeof(out));
     if (rc != REFRAMEWORK_ERROR_NONE || out.exception_thrown) return false;
@@ -273,8 +281,9 @@ bool isSaveDataManagerBusy() {
 }
 
 void verifyTransformMethods() {
-    const auto check = [](const char* owner, const char* signature, const char* result) {
-        const auto method = findMethod(owner, signature, result);
+    const auto check = [](const char* owner, const char* signature, const char* result, bool isStatic = false) {
+        const auto method = isStatic ? resolve(findType(owner), signature, result, true)
+                                     : findMethod(owner, signature, result);
         logLine(std::format("event=dd2_method method={}::{} return={} verified={}",
                             owner, signature, result, method != nullptr));
         return method;
@@ -346,6 +355,30 @@ void verifyTransformMethods() {
     game.climb = check("app.Character", "get_IsClimbOnCharacter()", "System.Boolean");
     game.climbOrStand = check("app.Character", "get_IsClimbOrStandOnCharacter()", "System.Boolean");
     game.comeback = check(kPawn, "comebackMainPawn()", "System.Void");
+    game.pawnWarp = check("app.Pawn", "onPawnWarp()", "System.Void");
+    game.moveTarget = check("app.Pawn", "updateMoveTarget()", "System.Void");
+    game.currentTargetMovePos = check("app.Pawn", "updateCurrentTargetMovePos()", "System.Void");
+    constexpr auto orderType = "app.PawnOrderController.PawnOrder";
+    game.comeOrder.reset();
+    if (enum32(orderType)) {
+        game.activeOrder = check("app.Pawn", "get_ActiveOrder()", orderType);
+        game.setActiveOrder = check("app.Pawn", "set_ActiveOrder(app.PawnOrderController.PawnOrder)", "System.Void");
+        game.updateActiveOrder = check("app.Pawn", "updateActiveOrder()", "System.Void");
+        const auto type = findType(orderType);
+        const auto* fields = api().field;
+        const auto find = api().type_definition->find_field;
+        const auto field = find ? find(type, "Come") : nullptr;
+        if (field && fields && fields->is_static && fields->is_static(field) &&
+            fields->is_literal && fields->is_literal(field) && fields->get_type && fields->get_type(field) == type &&
+            fields->get_init_data) {
+            if (const auto raw = fields->get_init_data(field)) {
+                uint32_t value{};
+                std::memcpy(&value, raw, sizeof(value));
+                if (value != 0) game.comeOrder = value;
+            }
+        }
+    }
+    logLine(std::format("event=dd2_pawn_order literal=Come verified={}", game.comeOrder.has_value()));
     game.characterId = check("app.Character", "get_CharaID()", "app.CharacterID");
     game.idsVerified = enum32("app.CharacterID");
     if (enum32("app.Character.JobEnum")) {
@@ -363,6 +396,8 @@ void verifyTransformMethods() {
     game.allEnemies = check(kEnemyManager, "getAllEnemies()", "app.Ch200000[]");
     game.isDead = check("app.Character", "get_IsDead()", "System.Boolean");
     game.setHp = check("app.HitController", "setHpValue(System.Single,System.Boolean)", "System.Void");
+    game.addExp = check("app.ExpDispenser", "addExpAndJobPoint(app.CharacterID,System.Int32,System.Int32)",
+                        "System.Void", true);
     game.expNotice = check("app.GuiManager", "addExpNotice(System.Int32,System.Int32)", "System.Void");
     game.characterExp = check("app.CharacterManager", "getCharacterExp(app.Character)", "System.Int32");
     game.goldNotice = check("app.GuiManager", "addGetGoldNotice(System.Int32)", "System.Void");
@@ -370,23 +405,10 @@ void verifyTransformMethods() {
     game.getItem = check(kItems, "getItem(System.Int32,System.Int32,app.Character)", "System.Void");
     game.itemData = check(kItems, "getItemData(System.Int32)", "app.ItemCommonParam");
     game.getEnable = check(kItems, "isGetEnable(System.Int32,System.Int32,app.CharacterID)", "System.Boolean");
-    // Only named common consumables. Numeric or unfamiliar enum layouts fail closed.
-    game.commonItems.clear();
     if (enum32("app.ItemIDEnum")) {
-        const auto type = findType("app.ItemIDEnum");
-        const auto* fields = api().field;
-        for (const char* name : {"Apple", "Grapes", "Greenwarish", "Harspud"}) {
-            const auto field = api().type_definition->find_field(type, name);
-            if (!field || !fields->is_static(field) || !fields->is_literal(field) ||
-                fields->get_type(field) != type) continue;
-            const auto raw = fields->get_init_data(field);
-            if (!raw) continue;
-            int32_t id{};
-            std::memcpy(&id, raw, sizeof(id));
-            if (id > 0) game.commonItems.push_back(id);
-        }
+        game.dropWarning = check(kItems, "isDropWarningItem(app.ItemIDEnum)", "System.Boolean");
+        game.editLimited = check(kItems, "isEditLimitedEquipItem(app.ItemIDEnum)", "System.Boolean");
     }
-    logLine(std::format("event=dd2_common_item_literals count={}", game.commonItems.size()));
     game.activeQuests = check(kQuest, "getActiveQuestIDList()", kQuestIds);
     game.questResult = check(kQuest, "getQuestResultNo(app.QuestDefine.ID)", "System.Int32");
     game.clearCount = check(kQuest, "getClearRecordCount(app.QuestDefine.ID)", "System.Int32");
@@ -423,6 +445,20 @@ void verifyTransformMethods() {
 
 bool usesUniversalPosition() noexcept { return transform.universal; }
 
+static Object pawnCharacter(Object pawn) {
+    const auto cached = getObject(pawn, "app.Pawn", "get_CachedCharacter()", "app.Character");
+    return cached ? cached : getObject(pawn, "app.Pawn", "get_Owner()", "app.Character");
+}
+
+Object partyPawnCharacter(uint32_t id) {
+    if (!onUpdate() || !game.idsVerified || !id) return nullptr;
+    void* args[]{reinterpret_cast<void*>(static_cast<uintptr_t>(id)), nullptr};
+    const auto pawn = getObject(getManagedSingleton(kPawn), kPawn,
+                                "getPartyPawn(app.CharacterID,System.Boolean)", "app.Pawn", args);
+    const auto character = pawnCharacter(pawn);
+    return characterId(character) == id ? character : nullptr;
+}
+
 // PawnCharacterList can include non-party pawns. Keep them eligible for restoration only.
 PawnCharacters findPawns(uintptr_t previous) {
     PawnCharacters result{};
@@ -431,8 +467,7 @@ PawnCharacters findPawns(uintptr_t previous) {
     const auto main = getObject(manager, kPawn, "get_MainPawn()", "app.Pawn");
     // Retain the direct Main Pawn lookup for scenes where it is absent from the list.
     if (main) {
-        result.main = getObject(main, "app.Pawn", "get_Character()", "app.Character");
-        if (!result.main) result.main = getObject(main, "app.Pawn", "get_Chara()", "app.Character");
+        result.main = pawnCharacter(main);
         if (previous && reinterpret_cast<uintptr_t>(result.main) == previous) {
             result.previous = result.main;
             return result;
@@ -441,11 +476,15 @@ PawnCharacters findPawns(uintptr_t previous) {
     const auto list = getObject(manager, kPawn, "get_PawnCharacterList()", kCharacterList);
     if (!list) return result;
     const auto count = read<int32_t>(findMethod(kCharacterList, "get_Count()", "System.Int32"), list);
-    if (!count || *count < 1 || *count > 64) return result;
+    if (!count || *count < 0 || *count > 64) return result;
+    bool complete = true;
     for (int32_t i = 0; i < *count; ++i) {
         void* index[]{reinterpret_cast<void*>(static_cast<uintptr_t>(i))};
         auto character = getObject(list, kCharacterList, "get_Item(System.Int32)", "app.Character", index);
-        if (!character) continue;
+        if (!character) {
+            complete = false;
+            continue;
+        }
         if (previous) {
             if (reinterpret_cast<uintptr_t>(character) == previous) {
                 result.previous = character;
@@ -459,6 +498,9 @@ PawnCharacters findPawns(uintptr_t previous) {
                                     "app.Pawn", args);
         if (pawn == main) result.main = character;
         else if (pawn && result.count < result.support.size()) result.support[result.count++] = character;
+    }
+    if (previous && !result.previous && complete) {
+        result.listComplete = read<int32_t>(findMethod(kCharacterList, "get_Count()", "System.Int32"), list) == count;
     }
     return result;
 }
@@ -598,6 +640,21 @@ int32_t characterExp(Object character) {
     return read<int32_t>(game.characterExp, getManagedSingleton("app.CharacterManager"), args).value_or(0);
 }
 
+NativeRewardResult addExpAndJobPoint(uint32_t charaId, int32_t xp, int32_t dcp) {
+    if (!onUpdate() || !game.addExp || !game.idsVerified || !charaId ||
+        !isGamePlaying()) return NativeRewardResult::Failed;
+    // A save can start between the adapter's check and this final native guard.
+    if (isSaveDataManagerBusy()) return NativeRewardResult::Busy;
+    xp = std::max(0, xp);
+    dcp = std::max(0, dcp);
+    if (!xp && !dcp) return NativeRewardResult::Failed;
+    void* args[]{reinterpret_cast<void*>(static_cast<uintptr_t>(charaId)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(xp)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(dcp))};
+    reframework::InvokeRet ignored{};
+    return invokeMethod(game.addExp, nullptr, ignored, args) ? NativeRewardResult::Applied : NativeRewardResult::Failed;
+}
+
 bool addExpNotice(int32_t arisenXp, int32_t pawnXp) {
     const auto gui = getManagedSingleton("app.GuiManager");
     if (!gui || arisenXp < 0 || pawnXp < 0) return false;
@@ -622,13 +679,48 @@ bool addGetItemNotice(int32_t itemId, int32_t count) {
     return invokeMethod(game.itemNotice, getManagedSingleton("app.GuiManager"), ignored, args);
 }
 
+void refreshCommonItems() {
+    // The TDB is ready at the title screen, before the item dictionary is populated.
+    if (!onUpdate() || !game.commonItems.empty() || game.itemScanAttempts >= 5 ||
+        frameMs < game.nextItemScanMs || !game.itemData || !game.dropWarning || !game.editLimited ||
+        !isGamePlaying() || isSaveDataManagerBusy()) return;
+    const auto manager = getManagedSingleton(kItems);
+    const auto type = findType("app.ItemIDEnum");
+    const auto param = findType("app.ItemCommonParam");
+    const auto* fields = api().field;
+    game.nextItemScanMs = frameMs + (2000ull << game.itemScanAttempts);
+    ++game.itemScanAttempts;
+    if (type && param && instanceOf(manager, findType(kItems))) {
+        for (int32_t candidate = 1; candidate <= 64; ++candidate) {
+            const auto name = std::format("It{:06}", candidate);
+            const auto field = api().type_definition->find_field(type, name.c_str());
+            if (!field || !fields->is_static(field) || !fields->is_literal(field) ||
+                fields->get_type(field) != type) continue;
+            const void* raw = fields->get_init_data(field);
+            if (!raw) raw = fields->get_data_raw(field, nullptr, false);
+            if (!raw) continue;
+            int32_t id{};
+            std::memcpy(&id, raw, sizeof(id));
+            if (id != candidate) continue;
+            void* args[]{reinterpret_cast<void*>(static_cast<uintptr_t>(id))};
+            const auto data = read<Object>(game.itemData, manager, args).value_or(nullptr);
+            if (!instanceOf(data, param) || read<uint8_t>(game.dropWarning, manager, args).value_or(1) ||
+                read<uint8_t>(game.editLimited, manager, args).value_or(1)) continue;
+            game.commonItems.push_back(id);
+        }
+    }
+    logLine(std::format("event=dd2_common_item_literals count={} attempt={}",
+                        game.commonItems.size(), game.itemScanAttempts));
+}
+
 std::optional<int32_t> commonLootItem(uint32_t roll) {
+    refreshCommonItems();
     if (!onUpdate() || game.commonItems.empty()) return std::nullopt;
     return game.commonItems[roll % game.commonItems.size()];
 }
 
 bool canGrantItem(int32_t itemId, int32_t count, uint32_t charaId) {
-    if (!onUpdate() || !game.idsVerified || itemId <= 0 || count <= 0) return false;
+    if (!onUpdate() || !game.idsVerified || !charaId || itemId <= 0 || count <= 0) return false;
     const auto manager = getManagedSingleton(kItems);
     void* args[]{reinterpret_cast<void*>(static_cast<uintptr_t>(itemId)),
                  reinterpret_cast<void*>(static_cast<uintptr_t>(count)),
@@ -679,6 +771,76 @@ bool comebackMainPawn() {
     return invokeMethod(game.comeback, getManagedSingleton(kPawn), ignored);
 }
 
+static Object verifiedMainPawn(Object character) {
+    if (!onUpdate() || !isGamePlaying() || !instanceOf(character, findType("app.Character"))) return nullptr;
+    // app.Pawn is a separate object. Recheck the association after comebackMainPawn.
+    const auto manager = getManagedSingleton(kPawn);
+    const auto pawn = getObject(manager, kPawn, "get_MainPawn()", "app.Pawn");
+    if (!pawn) return nullptr;
+    if (pawnCharacter(pawn) != character) {
+        void* args[]{character, nullptr};
+        if (getObject(manager, kPawn, "getPartyPawn(app.Character,System.Boolean)", "app.Pawn", args) != pawn)
+            return nullptr;
+    }
+    return pawn;
+}
+
+static FollowWake readFollowState(Object pawn, Object character, Object player) {
+    FollowWake wake;
+    const auto from = characterPosition(character);
+    const auto to = characterPosition(player);
+    if (from && to) wake.distToPlayer = std::hypot(from->x - to->x, from->y - to->y, from->z - to->z);
+    const auto flag = [pawn](const char* signature) -> std::optional<bool> {
+        const auto value = read<uint8_t>(findMethod("app.Pawn", signature, "System.Boolean"), pawn);
+        if (!value) return std::nullopt;
+        return *value != 0;
+    };
+    wake.naviConnect = flag("get_IsNaviConnectToPL()");
+    wake.failedToWp = flag("get_IsFailedToWayPointUntilWarp()");
+    wake.playerNaviDist = readNonNeg(findMethod("app.Pawn", "get_PlayerNaviDistance()", "System.Single"), pawn);
+    wake.activeOrder = read<int32_t>(game.activeOrder, pawn);
+    return wake;
+}
+
+FollowWake sampleMainPawnFollow(Object character) {
+    const auto pawn = verifiedMainPawn(character);
+    return pawn ? readFollowState(pawn, character, manualPlayer()) : FollowWake{};
+}
+
+FollowWake wakeMainPawnFollow(Object character) {
+    const auto pawn = verifiedMainPawn(character);
+    if (!pawn) return {};
+    const auto player = manualPlayer();
+    const auto target = getObject(player, "via.Component", "get_GameObject()", "via.GameObject");
+    const auto nav = getObject(pawn, "app.Pawn", "get_CachedNavigationAI()", "app.NavigationAI");
+    reframework::InvokeRet ignored{};
+    const bool reset = invokeMethod(findMethod("app.NavigationAI", "resetOldFailedData()", "System.Void"),
+                                    nav, ignored);
+    void* args[]{target};
+    const bool follow = target && invokeMethod(findMethod("app.Pawn", "setFollowObject(via.GameObject)", "System.Void"),
+                                                pawn, ignored, args);
+    const bool start = target && invokeMethod(findMethod("app.NavigationAI", "setNavigationStart(via.GameObject)",
+                                                         "System.Void"), nav, ignored, args);
+    // Notify the pawn AI and refresh its targets without writing a transform.
+    const bool warp = invokeMethod(game.pawnWarp, pawn, ignored);
+    const bool move = invokeMethod(game.moveTarget, pawn, ignored);
+    const bool current = invokeMethod(game.currentTargetMovePos, pawn, ignored);
+    auto wake = readFollowState(pawn, character, player);
+    wake.resetOk = reset;
+    wake.followOk = follow;
+    wake.navStartOk = start;
+    wake.pawnWarpOk = warp;
+    wake.moveTargetOk = move && current;
+    if (game.comeOrder && game.setActiveOrder && game.updateActiveOrder && wake.activeOrder == 0 &&
+        wake.distToPlayer.value_or(0.0f) > 6.0f) {
+        void* order[]{reinterpret_cast<void*>(static_cast<uintptr_t>(*game.comeOrder))};
+        wake.orderComeOk = invokeMethod(game.setActiveOrder, pawn, ignored, order) &&
+                           invokeMethod(game.updateActiveOrder, pawn, ignored);
+        wake.activeOrder = read<int32_t>(game.activeOrder, pawn);
+    }
+    return wake;
+}
+
 std::vector<ActiveQuestState> sampleActiveQuests() {
     if (!onUpdate() || !game.activeQuests || !game.questCount || !game.questItem ||
         !game.questResult || !game.clearCount) return {};
@@ -726,7 +888,14 @@ void clearMotionHistory() { motionHistory.clear(); }
 
 bool isGamePlaying() {
     const bool playing = read<uint8_t>(game.playing, getManagedSingleton(kFlow)).value_or(0) != 0;
-    if (!playing) clearMotionHistory();
+    if (!playing && onUpdate()) {
+        clearMotionHistory();
+        if (game.itemScanAttempts && !isInGamePhase()) {
+            game.commonItems.clear();
+            game.itemScanAttempts = 0;
+            game.nextItemScanMs = 0;
+        }
+    }
     return playing;
 }
 bool isInGamePhase() { return read<uint8_t>(game.inGame, getManagedSingleton(kFlow)).value_or(0) != 0; }

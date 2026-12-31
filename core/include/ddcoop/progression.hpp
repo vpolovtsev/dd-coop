@@ -31,6 +31,7 @@ struct LocalRewardGrant {
     uint32_t mainPawnDcp{0};
     uint32_t gold{0};
     bool mainPawnWasParked{false};
+    bool localEngineCredited{false};
 };
 
 struct InstancedLootRoll {
@@ -54,7 +55,10 @@ public:
     uint64_t sessionSeed() const noexcept { return sessionSeed_; }
 
     // Reserve before applying to the adapter. Commit only on success, otherwise abort for retry.
-    std::optional<LocalRewardGrant> reserveEnemyKilled(const EnemyKilledMsg& msg, bool mainPawnParked);
+    std::optional<LocalRewardGrant> reserveEnemyKilled(
+        const EnemyKilledMsg& msg,
+        bool mainPawnParked,
+        bool localEngineCredited = false);
     bool commitEnemyKilled(EventId id);
     bool abortEnemyKilled(EventId id);
     std::optional<InstancedLootRoll> reserveInstancedLootDrop(const InstancedLootDropMsg& msg, PlayerId localPlayerId);
@@ -65,7 +69,8 @@ public:
     // (even when the personal Main Pawn is parked in 3P/4P!).
     std::optional<LocalRewardGrant> processEnemyKilled(
         const EnemyKilledMsg& msg,
-        bool mainPawnParked);
+        bool mainPawnParked,
+        bool localEngineCredited = false);
 
     // Idempotent per-player instanced loot roll.
     std::optional<InstancedLootRoll> processInstancedLootDrop(

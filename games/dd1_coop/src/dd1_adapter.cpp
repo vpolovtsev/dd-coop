@@ -537,9 +537,12 @@ bool Dd1CoopAdapter::hasActiveEnemies() const noexcept {
 bool Dd1CoopAdapter::sampleHostEnemies(std::vector<ddcoop::EnemySnapshotMsg>& out) {
     out.clear();
     if (!atSafePoint()) return false;
-    enemySlots_ = {};
+    decltype(enemySlots_) sampled{};
     EnemyList list{};
-    if (!list.load()) return false;
+    if (!list.load()) {
+        for (unsigned i = 0; i < enemyLimit; ++i) bindEnemy(i, 0);
+        return false;
+    }
     for (unsigned i = 0; i < std::min(list.count, enemyLimit); ++i) {
         const Word actor = list.at(i);
         Pose pose{};
@@ -556,12 +559,13 @@ bool Dd1CoopAdapter::sampleHostEnemies(std::vector<ddcoop::EnemySnapshotMsg>& ou
         }
         if (list.at(i) != actor) continue;
         out.push_back(snap);
-        enemySlots_[i] = actor;
+        sampled[i] = actor;
     }
     if (!atSafePoint() || !list.stable()) {
-        enemySlots_ = {};
+        sampled = {};
         out.clear();
     }
+    for (unsigned i = 0; i < enemyLimit; ++i) bindEnemy(i, sampled[i]);
     return !out.empty();
 }
 
@@ -570,6 +574,11 @@ void Dd1CoopAdapter::bindEnemy(unsigned i, Word actor) noexcept {
     enemySlots_[i] = actor;
     prevObservedGuestHp_[i].reset();
     lastSyncedEnemyHp_[i].reset();
+    syncedLethal_[i] = nativeKillObserved_[i] = false;
+}
+
+bool Dd1CoopAdapter::nativeKillCredited(ddcoop::NetId id) const {
+    return !id.ownerPlayerId && id.index >= 1 && id.index <= enemyLimit && nativeKillObserved_[id.index - 1];
 }
 
 bool Dd1CoopAdapter::applyEnemySnapshot(const ddcoop::EnemySnapshotMsg& snap) {
@@ -613,8 +622,10 @@ bool Dd1CoopAdapter::applyDamageApplied(const ddcoop::DamageAppliedMsg& dmg) {
             EnemyVitals vitals{};
             const Word info = enemyVitals(actor, vitals);
             if (info && accessible(info, 0x29C, sizeof(hp), true) && liveEnemy(i) == actor &&
-                atSafePoint() && copyBytes(reinterpret_cast<void*>(info + 0x29C), &hp, sizeof(hp)))
+                atSafePoint() && copyBytes(reinterpret_cast<void*>(info + 0x29C), &hp, sizeof(hp))) {
                 lastSyncedEnemyHp_[i] = hp;
+                if (hp <= 0.f) syncedLethal_[i] = true;
+            }
         }
     }
     log_.write("event=dd1_damage_applied target=%u dmg=%.1f newHp=%.1f",
@@ -626,6 +637,8 @@ void Dd1CoopAdapter::resetCombat() noexcept {
     prevHostEnemies_ = {};
     prevObservedGuestHp_ = {};
     lastSyncedEnemyHp_ = {};
+    syncedLethal_ = {};
+    nativeKillObserved_ = {};
     lastPlayerPos_.reset();
     lastEnemyManager_ = 0;
     enemySlots_ = {};
@@ -655,9 +668,9 @@ Dd1CoopAdapter::CombatTickSample Dd1CoopAdapter::sampleCombat(bool host, const d
     float nearest = 3.5f * 3.5f;
     for (unsigned i = 0; i < enemyLimit; ++i) {
         const Word actor = roster[i];
-        if (!host && actor != enemySlots_[i]) {
+        if (actor != enemySlots_[i]) {
             bindEnemy(i, 0);
-            continue;
+            if (!host) continue;
         }
         if (!actor || std::find(roster.begin(), roster.begin() + i, actor) != roster.begin() + i) continue;
         auto& next = current[i];
@@ -672,9 +685,13 @@ Dd1CoopAdapter::CombatTickSample Dd1CoopAdapter::sampleCombat(bool host, const d
         EnemyVitals vitals{};
         const bool hasHp = enemyVitals(actor, vitals) != 0;
         if (host) {
+            // Combat can observe a new actor between host snapshots.
+            bindEnemy(i, actor);
             if (hasHp) {
-                if (next.hadHp && next.lastHp > 0 && vitals.hp <= 0)
+                if (next.hadHp && next.lastHp > 0 && vitals.hp <= 0) {
+                    if (!syncedLethal_[i]) nativeKillObserved_[i] = true;
                     result.kills.push_back({enemyId(i), next.maxHp, next.lastPos});
+                }
                 next.lastHp = vitals.hp;
                 next.maxHp = vitals.maxHp;
                 next.hadHp = true;
@@ -684,6 +701,8 @@ Dd1CoopAdapter::CombatTickSample Dd1CoopAdapter::sampleCombat(bool host, const d
         } else if (hasHp) {
             auto& synced = lastSyncedEnemyHp_[i];
             auto& observed = prevObservedGuestHp_[i];
+            if (observed && *observed > 0.f && vitals.hp <= 0.f && !syncedLethal_[i])
+                nativeKillObserved_[i] = true;
             const float delta = synced.value_or(observed.value_or(vitals.hp)) - vitals.hp;
             synced.reset();
             observed = vitals.hp;
@@ -1088,39 +1107,45 @@ bool Dd1CoopAdapter::playVoice(ddcoop::ActorHandle handle, const ddcoop::VoiceGr
 
 bool Dd1CoopAdapter::applyLocalRewards(const ddcoop::LocalRewardGrant& reward) {
     if (!atSafePoint() || swapped_ || !sameParty()) return false;
+    const bool payPawn = !reward.localEngineCredited || reward.mainPawnWasParked;
+    const auto effArisenXp = reward.localEngineCredited ? 0u : reward.arisenXp;
+    const auto effArisenDcp = reward.localEngineCredited ? 0u : reward.arisenDcp;
+    const auto effGold = reward.localEngineCredited ? 0u : reward.gold;
+    const auto effPawnXp = payPawn ? reward.mainPawnXp : 0u;
+    const auto effPawnDcp = payPawn ? reward.mainPawnDcp : 0u;
     const Word sys = capturedSys_;
     // Parking suppresses Cmc1's actor. Its personal progress stays in the same record.
-    struct Credit { Word offset; std::uint32_t amount, before{}; };
+    struct Credit { Word offset; std::uint32_t amount, before{}; bool written{}; };
     Credit credits[] = {
-        {player + xpOffset, reward.arisenXp}, {player + dcpOffset, reward.arisenDcp},
-        {player + goldOffset, reward.gold}, {cmc(0) + xpOffset, reward.mainPawnXp},
-        {cmc(0) + dcpOffset, reward.mainPawnDcp}
+        {player + xpOffset, effArisenXp}, {player + dcpOffset, effArisenDcp},
+        {player + goldOffset, effGold}, {cmc(0) + xpOffset, effPawnXp},
+        {cmc(0) + dcpOffset, effPawnDcp}
     };
     for (auto& credit : credits) {
+        if (credit.amount == 0) continue;
         if (!readField(sys, credit.offset, credit.before) ||
             !accessible(sys, credit.offset, sizeof(credit.before), true)) return false;
     }
-    unsigned attempted = 0;
-    for (const auto& credit : credits) {
+    for (auto& credit : credits) {
+        if (credit.amount == 0) continue;
         const auto after = satAdd(credit.before, credit.amount);
-        if (!atSafePoint() || !sameParty() || !accessible(sys, credit.offset, sizeof(after), true)) break;
-        ++attempted;
-        if (!copyBytes(reinterpret_cast<void*>(sys + credit.offset), &after, sizeof(after))) break;
-        if (attempted == std::size(credits)) {
-            log_.write("event=dd1_reward_applied eventId=%llu arisenXp=%u arisenDcp=%u pawnXp=%u pawnDcp=%u gold=%u parked=%d",
-                       reward.eventId, reward.arisenXp, reward.arisenDcp, reward.mainPawnXp, reward.mainPawnDcp,
-                       reward.gold, static_cast<int>(reward.mainPawnWasParked));
-            return true;
+        if (after == credit.before) continue;
+        if (!atSafePoint() || !sameParty() || !accessible(sys, credit.offset, sizeof(after), true) ||
+            !copyBytes(reinterpret_cast<void*>(sys + credit.offset), &after, sizeof(after))) {
+            for (auto it = std::rbegin(credits); it != std::rend(credits); ++it) {
+                if (!it->written) continue;
+                if (!accessible(sys, it->offset, sizeof(it->before), true) ||
+                    !copyBytes(reinterpret_cast<void*>(sys + it->offset), &it->before, sizeof(it->before)))
+                    log_.write("WARN dd1 reward rollback failed eventId=%llu", reward.eventId);
+            }
+            return false;
         }
+        credit.written = true;
     }
-    // Include a possibly partial last write, unwinding in reverse order.
-    while (attempted) {
-        const auto& credit = credits[--attempted];
-        if (!accessible(sys, credit.offset, sizeof(credit.before), true) ||
-            !copyBytes(reinterpret_cast<void*>(sys + credit.offset), &credit.before, sizeof(credit.before)))
-            log_.write("WARN dd1 reward rollback failed eventId=%llu", reward.eventId);
-    }
-    return false;
+    log_.write("event=dd1_reward_applied eventId=%llu arisenXp=%u arisenDcp=%u pawnXp=%u pawnDcp=%u gold=%u parked=%d localEngineCredited=%d",
+               reward.eventId, effArisenXp, effArisenDcp, effPawnXp, effPawnDcp, effGold,
+               static_cast<int>(reward.mainPawnWasParked), static_cast<int>(reward.localEngineCredited));
+    return true;
 }
 
 bool Dd1CoopAdapter::spawnInstancedLoot(const ddcoop::InstancedLootRoll& loot) {

@@ -1876,6 +1876,7 @@ int runLivePeerGuest(const BotOptions& opts) {
     std::vector<UtteranceId> voiceGrantUtteranceIds;
     Vec3 hostAnchorPos{};
     bool hasHostAnchorPos = false;
+    uint32_t hostAnchorActionId = 0;
     Vec3 hostFirstPos{};
     Vec3 hostLastPos{};
 
@@ -2010,6 +2011,9 @@ int runLivePeerGuest(const BotOptions& opts) {
                                     }
                                     hostAnchorPos = snap.position;
                                     hostLastPos = snap.position;
+                                    if (snap.activeActionId != 0) {
+                                        hostAnchorActionId = snap.activeActionId;
+                                    }
                                 }
                             }
                         } else if (mt == MessageType::EnemySnapshot) {
@@ -2221,6 +2225,7 @@ int runLivePeerGuest(const BotOptions& opts) {
                         snap.rotation = Quat{0.0f, 0.0f, 0.0f, 1.0f};
                     }
                     snap.locomotionState = 2u;
+                    snap.activeActionId = hostAnchorActionId;
                     snap.hp = 1000.0f;
                     snap.maxHp = 1000.0f;
                     snap.stamina = 1000.0f;

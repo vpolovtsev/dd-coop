@@ -597,7 +597,10 @@ void Dd2CoopRuntime::updateEnemies(bool host, const ActorStateSample& player, bo
         if (!charaId || !*charaId) continue;
         const auto identity = reinterpret_cast<uintptr_t>(enemy);
         auto& prior = tracked[enemyId.index];
-        if (prior.identity != identity || prior.charaId != *charaId) prior = {identity, *charaId};
+        if (prior.identity != identity || prior.charaId != *charaId) {
+            adapter_.clearEnemyCredit(enemyId.index);
+            prior = {identity, *charaId};
+        }
         if (prior.deadReported) continue;
         const bool dead = sdk::isEnemyDead(enemy);
         if (dead && !prior.lastHp) continue;
@@ -605,6 +608,7 @@ void Dd2CoopRuntime::updateEnemies(bool host, const ActorStateSample& player, bo
         if (!hp && !dead) continue;
         const float curHp = hp.value_or(0.0f);
         const bool killed = dead || curHp <= 0.0f;
+        if (prior.lastHp > 0.0f && killed) adapter_.observeEnemyKill(enemyId.index);
         if (host && killed) {
             if (prior.lastHp <= 0.0f) continue;
             prior.deadReported = true;
