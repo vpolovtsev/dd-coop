@@ -20,8 +20,8 @@ struct OverlaySnapshot {
     bool hostSpeaksIn3P{}, audioVoiceEnabled{}, extraPuppetActive{};
     std::uint64_t steamLobbyId{}, launchConnectLobbyId{}, pendingInviteLobbyId{};
     unsigned steamMembersCount{}, activeHumanCount{};
-    std::array<const char*, ddcoop::kMaxPartySize> slotRoles{};
-    std::string state, transportMode, steamState, mainPawnMode, extraPuppetName, message;
+    std::array<const char*, ddcoop::kMaxPartySize> slotRoles{"Empty", "Empty", "Empty", "Empty"};
+    std::string state{"Solo"}, transportMode{"none"}, steamState{"idle"}, mainPawnMode{"Live AI"}, extraPuppetName, message;
     std::vector<ddcoop::VoiceSubtitleEntry> subtitles;
 };
 

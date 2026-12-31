@@ -15,11 +15,16 @@ constexpr COLORREF ink = RGB(19, 24, 30), card = RGB(38, 47, 56), gold = RGB(237
                    ivory = RGB(246, 241, 230), muted = RGB(172, 186, 194),
                    mint = RGB(125, 221, 182), coral = RGB(255, 146, 125);
 
-std::wstring wide(const std::string& text) {
+std::wstring wide(std::string_view text) {
+    if (text.empty()) return {};
     const int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
     std::wstring value(static_cast<size_t>(n), L' ');
     if (n) MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), value.data(), n);
     return value;
+}
+
+std::wstring wide(const char* text) {
+    return text ? wide(std::string_view(text)) : std::wstring{};
 }
 
 bool gameWindow(HWND window) {
@@ -97,7 +102,7 @@ struct Windows {
     std::wstring feedback;
     ULONGLONG feedbackUntil{};
 
-    explicit Windows(Dd1CoopRuntime& source) : runtime(source) {}
+    explicit Windows(Dd1CoopRuntime& source) : runtime(source), view(source.overlaySnapshot()) {}
     ~Windows() {
         if (panel) DestroyWindow(panel);
         if (bar) DestroyWindow(bar);
@@ -193,6 +198,10 @@ struct Windows {
     void paint(HWND window) const {
         PAINTSTRUCT ps{};
         HDC screen = BeginPaint(window, &ps);
+        if (!panel || !bar) {
+            EndPaint(window, &ps);
+            return;
+        }
         RECT area{};
         GetClientRect(window, &area);
         HDC dc = CreateCompatibleDC(screen);
@@ -318,6 +327,7 @@ void run(std::stop_token stop, Dd1CoopRuntime& runtime) noexcept {
     try {
         Windows ui(runtime);
         if (!ui.create()) return;
+        ui.update();
         while (!stop.stop_requested()) {
             MSG msg{};
             while (!stop.stop_requested() && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {

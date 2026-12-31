@@ -1894,6 +1894,15 @@ bool binaryTest(const wchar_t* path) {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    {
+        const dd1::OverlaySnapshot defaults{};
+        for (const char* role : defaults.slotRoles) {
+            if (!role || std::string_view(role) != "Empty") return 1;
+        }
+        if (defaults.state != "Solo" || defaults.transportMode != "none" ||
+            defaults.steamState != "idle" || defaults.mainPawnMode != "Live AI") return 1;
+        std::puts("PASS OverlaySnapshot non-null default fields");
+    }
     if (!parserTests()) return 1;
     const auto host = std::filesystem::absolute(argv[0]);
     const auto dll = host.parent_path() / L"games/dd1_coop/dinput8.dll";
