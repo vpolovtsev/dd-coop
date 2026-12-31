@@ -57,6 +57,36 @@ void copyId(HWND window, std::uint64_t id) {
     CloseClipboard();
 }
 
+std::string readClipboardLobbyId(HWND window) {
+    if (!OpenClipboard(window)) return {};
+    std::string out;
+    if (HANDLE handle = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* raw = static_cast<const wchar_t*>(GlobalLock(handle))) {
+            std::wstring_view text(raw);
+            while (!text.empty() && (text.front() == L' ' || text.front() == L'\t' ||
+                                     text.front() == L'\r' || text.front() == L'\n'))
+                text.remove_prefix(1);
+            while (!text.empty() && (text.back() == L' ' || text.back() == L'\t' ||
+                                     text.back() == L'\r' || text.back() == L'\n'))
+                text.remove_suffix(1);
+            if (!text.empty() && text.size() <= 20) {
+                bool digits = true;
+                for (const wchar_t c : text) {
+                    if (c < L'0' || c > L'9') {
+                        digits = false;
+                        break;
+                    }
+                    out.push_back(static_cast<char>(c));
+                }
+                if (!digits) out.clear();
+            }
+            GlobalUnlock(handle);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
+
 HFONT font(int size, int weight) {
     return CreateFontW(-size, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
@@ -78,11 +108,12 @@ struct Button {
     const char* command;
 };
 constexpr Button buttons[]{
-    {{310, 58, 492, 92}, L"Verify Backup", "verify_backup_default"},
+    {{310, 58, 492, 92}, L"Verify Backup   F5", "verify_backup_default"},
     {{20, 106, 250, 142}, L"Host Steam Co-op   F6", "host_steam"},
     {{262, 106, 492, 142}, L"Invite Friends   F7", "invite_steam"},
     {{398, 150, 492, 180}, L"Copy", "copy"},
     {{278, 190, 356, 223}, L"Join", "join"},
+    {{364, 190, 492, 223}, L"Paste & Join", "paste_join"},
     {{20, 234, 492, 266}, L"Join Invited Lobby", "invited"},
     {{20, 360, 250, 394}, L"Host speaks in 3P", "hostVoice"},
     {{262, 360, 492, 394}, L"3D Audible Voice", "audio"},
@@ -98,7 +129,7 @@ struct Windows {
     HFONT body{font(16, FW_MEDIUM)}, heading{font(24, FW_SEMIBOLD)}, subtitle{font(19, FW_SEMIBOLD)};
     OverlaySnapshot view;
     bool open{};
-    bool keys[4]{};
+    bool keys[6]{};
     std::wstring feedback;
     ULONGLONG feedbackUntil{};
 
@@ -142,6 +173,18 @@ struct Windows {
                 line += static_cast<char>(c);
             }
             if (!id[0]) return inform(L"Paste a Steam lobby ID first");
+        } else if (command == "paste_join") {
+            const auto pasted = readClipboardLobbyId(panel);
+            if (pasted.empty()) return inform(L"Copy a numeric lobby ID first");
+            line = "join_steam " + pasted;
+        } else if (command == "join_quick") {
+            if (invitation()) {
+                line = "join_steam " + std::to_string(invitation());
+            } else {
+                const auto pasted = readClipboardLobbyId(panel);
+                if (pasted.empty()) return inform(L"Copy a numeric lobby ID first");
+                line = "join_steam " + pasted;
+            }
         } else if (command == "invited") {
             if (!invitation()) return;
             line = "join_steam " + std::to_string(invitation());
@@ -164,7 +207,6 @@ struct Windows {
         const auto lobby = view.steamLobbyId ? std::to_wstring(view.steamLobbyId) : wide(view.steamState);
         label(dc, {20, 150, 390, 180}, L"Steam lobby   " + lobby + L"    (" +
               std::to_wstring(view.steamMembersCount) + L"/4)", ivory);
-        label(dc, {370, 190, 492, 223}, L"Lobby ID", muted);
         if (!invitation()) label(dc, {20, 234, 492, 266}, L"No pending Steam invite", muted, DT_CENTER);
         label(dc, {20, 273, 265, 298}, L"PARTY   " + std::to_wstring(view.activeHumanCount) + L"/4", gold);
         label(dc, {245, 273, 492, 298}, view.faulted ? L"Save / Rift guard   Fault" :
@@ -192,7 +234,7 @@ struct Windows {
             label(dc, b.rect, title, toggle && checked ? mint : cmd == "host_steam" ? gold : ivory, DT_CENTER);
         }
         label(dc, {20, 450, 492, 476}, feedbackUntil > GetTickCount64() ? feedback : wide(view.message), gold);
-        label(dc, {20, 476, 492, 503}, L"F6  Host      F7  Invite      F8  Callout      F9  Lobby", muted, DT_CENTER);
+        label(dc, {20, 476, 492, 503}, L"F5 Verify   F6 Host   F7 Invite   F8 Callout   F9 Lobby   F10 Join", muted, DT_CENTER);
     }
 
     void paint(HWND window) const {
@@ -240,6 +282,8 @@ struct Windows {
                 if (msg == WM_PAINT) { ui->paint(hwnd); return 0; }
                 if (msg == WM_CLOSE) { ui->closePanel(); return 0; }
                 if (hwnd == ui->bar && msg == WM_NCHITTEST) return HTTRANSPARENT;
+                if (hwnd == ui->panel && msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+                if (hwnd == ui->panel && msg == WM_LBUTTONDOWN) return 0;
                 if (hwnd == ui->panel && msg == WM_LBUTTONUP) {
                     const POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
                     for (const auto& b : buttons)
@@ -260,10 +304,10 @@ struct Windows {
         cls.lpfnWndProc = proc;
         cls.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
         if (!RegisterClassW(&cls)) return false;
-        constexpr DWORD style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        constexpr DWORD style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         panel = CreateWindowExW(style, className, L"Co-op Lobby", WS_POPUP | WS_CLIPCHILDREN,
                                 0, 0, width, height, nullptr, nullptr, module, this);
-        bar = CreateWindowExW(style | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, className, L"Pawn subtitles",
+        bar = CreateWindowExW(style | WS_EX_TRANSPARENT, className, L"Pawn subtitles",
                               WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, module, this);
         if (!panel || !bar) return false;
         SetLayeredWindowAttributes(panel, 0, 248, LWA_ALPHA);
@@ -287,16 +331,23 @@ struct Windows {
         const bool visible = game && !IsIconic(game) && (foreground == game || (open && foreground == panel)) &&
                              GetClientRect(game, &client) && ClientToScreen(game, &origin);
         view = runtime.overlaySnapshot();
-        for (int i = 0; i < 4; ++i) {
-            const bool down = (GetAsyncKeyState(VK_F6 + i) & 0x8000) != 0;
+        for (int i = 0; i < 6; ++i) {
+            const bool down = (GetAsyncKeyState(VK_F5 + i) & 0x8000) != 0;
             const bool hit = down && !keys[i];
             keys[i] = down;
             if (!hit || !visible || view.testHarnessMode) continue;
-            if (i == 3) {
+            if (i == 4) {
                 if (open) closePanel();
                 else open = true;
-            } else if (foreground == game) {
-                constexpr const char* hotkeys[]{"host_steam", "invite_steam", "voice_emote 6"};
+            } else {
+                constexpr const char* hotkeys[]{
+                    "verify_backup_default",
+                    "host_steam",
+                    "invite_steam",
+                    "voice_emote 6",
+                    "",
+                    "join_quick"
+                };
                 act(hotkeys[i]);
             }
         }
